@@ -14,3 +14,4 @@ agentic-indexer/.supervisor.lock
 agentic-indexer/screen.log
 agentic-indexer/selected_works.json
 agentic-indexer/.workers
+agentic-indexer-db-dedup-backup-*/
