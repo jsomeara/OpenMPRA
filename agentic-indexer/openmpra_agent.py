@@ -180,7 +180,13 @@ def prepare_agent_runtime(agent_dir: Path) -> tuple[Path, Path, Path | None]:
     return home_dir, codex_home_dir, auth_target
 
 
-def build_agent_command(agent_dir: Path, response_path: Path) -> list[str]:
+def build_agent_command(
+    agent_dir: Path,
+    response_path: Path,
+    *,
+    reasoning_effort: str = CODEX_REASONING_EFFORT,
+    web_search: str = "live",
+) -> list[str]:
     """Build the bwrap + Codex command for one isolated agent."""
 
     prepare_agent_runtime(agent_dir)
@@ -203,9 +209,9 @@ def build_agent_command(agent_dir: Path, response_path: Path) -> list[str]:
         "--model",
         CODEX_MODEL,
         "-c",
-        f'model_reasoning_effort="{CODEX_REASONING_EFFORT}"',
+        f'model_reasoning_effort="{reasoning_effort}"',
         "-c",
-        'web_search="live"',
+        f'web_search="{web_search}"',
         "-c",
         'approval_policy="never"',
         # The outer bubblewrap sandbox is the security boundary. The nested
@@ -432,6 +438,28 @@ def run_codex_invocation(
         stop_monitor.set()
         if monitor_thread is not None:
             monitor_thread.join(timeout=2)
+
+
+def run_codex_access_probe(timeout_seconds: int = 120) -> dict[str, Any]:
+    """Run a cheap authenticated probe without web search or a study prompt."""
+
+    agent_dir = create_agent_workspace()
+    response_path = agent_dir / "probe-response.txt"
+    try:
+        command = build_agent_command(
+            agent_dir,
+            response_path,
+            reasoning_effort="low",
+            web_search="disabled",
+        )
+        return run_codex_invocation(
+            command,
+            "Reply with exactly CODEX_ACCESS_OK.",
+            response_path,
+            timeout_seconds,
+        )
+    finally:
+        remove_agent_workspace(agent_dir)
 
 
 def agent_record(

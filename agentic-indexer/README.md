@@ -76,19 +76,19 @@ Useful controls include `--no-exception`, `--classification-timeout`,
   the runtime log.
 - `usage_pause.json` — a small runtime state file written when Codex reports an
   account usage limit or transient request-rate limit, including its reason and
-  reported retry time when available. A recovery probe retries one work at a
-  time, so an unavailable account cannot create duplicate pause records.
+  reported retry time when available. A recovery probe is a cheap access check,
+  so an unavailable account cannot create duplicate candidate records.
 - `selected_works.json` — a validated cache of the OpenAlex selector so a
   resumed run does not repeatedly enumerate the same citation graph. Legacy
   caches are sanitized before use.
 
 When `usage_pause.json` is written, the current run stops scheduling new agents
 and exits with code 75. A persistent supervisor waits until the recorded retry
-time (or a bounded fallback), probes one candidate, and resumes the full queue
-only after that probe succeeds. Account exhaustion and transient 429/rate-limit
-responses are recorded separately; model response text is never used to infer a
-pause. This prevents quota errors from being recorded as thousands of ordinary
-candidate failures.
+time (or a bounded fallback), runs one cheap authenticated Codex probe with web
+search disabled, and resumes the full queue only after that probe succeeds.
+Account exhaustion and transient 429/rate-limit responses are recorded
+separately; model response text is never used to infer a pause. This prevents
+quota errors from being recorded as thousands of ordinary candidate failures.
 
 To audit or consolidate duplicate packages already present in `db/`, run the
 maintenance tool from the project root. It is dry-run by default; `--apply`

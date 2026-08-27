@@ -17,7 +17,7 @@ import json
 import os
 import sys
 
-from openmpra_agent import validate_agent_runtime
+from openmpra_agent import run_codex_access_probe, validate_agent_runtime
 from openmpra_config import (
     CLASSIFICATION_TIMEOUT_SECONDS,
     COLLECTION_TIMEOUT_SECONDS,
@@ -34,7 +34,11 @@ from openmpra_config import (
     USAGE_RESUMED_EXIT_CODE,
 )
 from openmpra_selector import deduplicate_publications, print_works, selected_works
-from openmpra_status import evaluate_new_works
+from openmpra_status import (
+    clear_usage_pause_state,
+    evaluate_new_works,
+    write_usage_pause_state,
+)
 from openmpra_utils import normalize_work_id
 
 
@@ -243,6 +247,65 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def run_usage_probe(timeout_seconds: int) -> int:
+    """Check Codex access cheaply before allowing the full queue to resume."""
+
+    try:
+        result = run_codex_access_probe(timeout_seconds=timeout_seconds)
+    except Exception as exc:  # Keep the supervisor alive across probe faults.
+        write_usage_pause_state(
+            {
+                "pause_reason": "probe_failed",
+                "error": f"Codex access probe failed: {type(exc).__name__}: {exc}",
+            }
+        )
+        print(
+            "Codex access probe failed; leaving the queue paused for a retry.",
+            file=sys.stderr,
+        )
+        return USAGE_PAUSE_EXIT_CODE
+
+    pause_reason = result.get("pause_reason")
+    if pause_reason:
+        write_usage_pause_state(
+            {
+                "pause_reason": pause_reason,
+                "usage_resume_at_utc": result.get("usage_resume_at_utc"),
+                "error": (
+                    "Codex account usage limit reported by the access probe"
+                    if pause_reason == "account_usage"
+                    else "Codex request rate limit reported by the access probe"
+                ),
+            }
+        )
+        print(
+            "Codex access probe reports a temporary limit; keeping the queue paused.",
+            file=sys.stderr,
+        )
+        return USAGE_PAUSE_EXIT_CODE
+
+    if result.get("timed_out") or result.get("returncode") not in {0, None}:
+        write_usage_pause_state(
+            {
+                "pause_reason": "probe_failed",
+                "error": (
+                    "Codex access probe did not complete successfully "
+                    f"(returncode={result.get('returncode')}, "
+                    f"timed_out={result.get('timed_out')})"
+                ),
+            }
+        )
+        print(
+            "Codex access probe did not complete; leaving the queue paused.",
+            file=sys.stderr,
+        )
+        return USAGE_PAUSE_EXIT_CODE
+
+    clear_usage_pause_state()
+    print("Codex access probe succeeded; resuming the full queue.", file=sys.stderr)
+    return USAGE_RESUMED_EXIT_CODE
+
+
 def main() -> int:
     args = parse_args()
     if args.workers > MAX_AGENTS:
@@ -289,6 +352,10 @@ def main() -> int:
             include_exception,
         )
         save_selector_cache(works, include_exception)
+
+    if args.usage_probe:
+        return run_usage_probe(min(args.classification_timeout, 120))
+
     print_works(works, args.format)
     print(f"Selected {len(works)} unique works.", file=sys.stderr)
     processed, _, failures, paused = evaluate_new_works(
@@ -304,7 +371,6 @@ def main() -> int:
         args.max_package_files,
         max_agent_workspace_bytes,
         args.retry_unavailable,
-        probe_only=args.usage_probe,
     )
     if paused:
         sys.stderr.write(
@@ -315,9 +381,6 @@ def main() -> int:
     if failures:
         sys.stderr.write("Run completed with errors; see results.jsonl for details.\n")
         return 1
-    if args.usage_probe and processed:
-        sys.stderr.write("Codex usage probe succeeded; resuming the full queue.\n")
-        return USAGE_RESUMED_EXIT_CODE
     return 0
 
 

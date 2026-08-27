@@ -46,7 +46,7 @@ try:
     with open(sys.argv[1], encoding="utf-8") as handle:
         state = json.load(handle)
     reason = state.get("pause_reason")
-    default_wait = 120 if reason == "rate_limit" else 900
+    default_wait = 120 if reason in {"rate_limit", "probe_failed"} else 900
     value = state.get("resume_at_utc")
     if not value:
         print(default_wait)

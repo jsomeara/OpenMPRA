@@ -299,11 +299,11 @@ def write_usage_pause_state(record: dict[str, Any]) -> None:
         "openalex_id": record.get("openalex_id"),
         "error": str(
             record.get("error")
-            or (
-                "Codex request rate limit reached"
-                if pause_reason == "rate_limit"
-                else "Codex account usage limit reached"
-            )
+            or {
+                "rate_limit": "Codex request rate limit reached",
+                "account_usage": "Codex account usage limit reached",
+                "probe_failed": "Codex access probe failed",
+            }.get(pause_reason, "Codex access is temporarily paused")
         )[:800],
     }
     temporary_path = USAGE_PAUSE_PATH.with_name(
@@ -371,7 +371,6 @@ def evaluate_new_works(
     max_package_files: int,
     max_agent_workspace_bytes: int,
     retry_unavailable: bool = False,
-    probe_only: bool = False,
 ) -> tuple[int, int, int, bool]:
     """Evaluate unseen works with bounded concurrency and pause-aware resume."""
 
@@ -394,7 +393,7 @@ def evaluate_new_works(
 
     all_pending = [work for work in works if not already_completed(work)]
     skipped = len(works) - len(all_pending)
-    pending = all_pending[:1] if probe_only else all_pending
+    pending = all_pending
 
     if not pending:
         progress_bar(len(works), len(works), 0)
@@ -522,13 +521,9 @@ def evaluate_new_works(
                             sys.stderr.write(
                                 "\nAdditional agent failures will be summarized at the end.\n"
                             )
-                    # A failed recovery probe must update the pause state but
-                    # must not append another copy of the same paused attempt.
-                    suppress_probe_pause = probe_only and is_paused_record
-                    if not suppress_probe_pause:
-                        run_attempt_records.append(record)
-                        output.write(json.dumps(record, ensure_ascii=False) + "\n")
-                        output.flush()
+                    run_attempt_records.append(record)
+                    output.write(json.dumps(record, ensure_ascii=False) + "\n")
+                    output.flush()
                     processed += 1
                     progress_bar(len(works), processed, len(futures))
 
@@ -548,29 +543,27 @@ def evaluate_new_works(
         else:
             clear_usage_pause_state()
 
-        if not (probe_only and paused):
-            append_final_status_summary(
-                output,
-                works,
-                prior_attempt_records,
-                run_attempt_records,
-                database_records,
-                skipped,
-                classification_timeout_seconds,
-                collection_timeout_seconds,
-                max_package_bytes,
-                max_single_file_bytes,
-                max_package_files,
-                max_agent_workspace_bytes,
-                retry_unavailable,
-                paused_this_run=paused,
-                usage_resume_at_utc=(
-                    pause_record.get("usage_resume_at_utc")
-                    if pause_record is not None
-                    else None
-                ),
+        append_final_status_summary(
+            output,
+            works,
+            prior_attempt_records,
+            run_attempt_records,
+            database_records,
+            skipped,
+            classification_timeout_seconds,
+            collection_timeout_seconds,
+            max_package_bytes,
+            max_single_file_bytes,
+            max_package_files,
+            max_agent_workspace_bytes,
+            retry_unavailable,
+            paused_this_run=paused,
+            usage_resume_at_utc=(
+                pause_record.get("usage_resume_at_utc")
+                if pause_record is not None
+                else None
             )
-
+        )
     sys.stderr.write("\n")
     sys.stderr.write(
         f"Processed {len(run_attempt_records)} pending works; skipped {skipped} completed works.\n"
