@@ -103,7 +103,11 @@ uv run python agentic-indexer/deduplicate_db.py --apply
 For a long-running host, launch `run_openmpra_supervised.sh` inside GNU screen
 through `ensure_openmpra_screen.sh`. Running the latter from both `@reboot` and
 a periodic cron entry restores the screen session after a reboot or an
-unexpected supervisor crash.
+unexpected supervisor crash. The worker count is configurable up to ten; set
+`OPENMPRA_WORKERS` for one launch or put a persistent integer in
+`agentic-indexer/.workers`. The latter is useful when upstream request-rate
+limits make a smaller operational setting preferable without imposing a code
+limit.
 
 Runtime outputs in `db/` and `results.jsonl` are ignored by Git. The source
 documents, code, and proof-of-concept log remain versionable.

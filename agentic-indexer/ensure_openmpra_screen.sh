@@ -14,6 +14,19 @@ LOCK_FILE="$SCRIPT_DIR/.supervisor.lock"
 DONE_MARKER="$SCRIPT_DIR/.graceful-exit"
 STOP_MARKER="$SCRIPT_DIR/.stop-requested"
 SCREEN_DIR="${SCREENDIR:-$USER_HOME/.screen}"
+WORKERS="${OPENMPRA_WORKERS:-}"
+
+# Keep the operational worker choice across reboot without hard-coding a
+# lower ceiling into the Python runner.  OPENMPRA_WORKERS still overrides it.
+if [ -z "$WORKERS" ] && [ -f "$SCRIPT_DIR/.workers" ]; then
+    WORKERS=$(sed -n '1p' "$SCRIPT_DIR/.workers" | tr -d '[:space:]')
+fi
+case "$WORKERS" in
+    ''|*[!0-9]*) WORKERS=10 ;;
+esac
+if [ "$WORKERS" -lt 1 ]; then
+    WORKERS=10
+fi
 
 PATH="$USER_HOME/.local/bin:$USER_HOME/.local/opt/usr/bin:/usr/local/bin:/usr/bin:/bin"
 export PATH
@@ -44,4 +57,5 @@ if "$SCREEN_BIN" -list 2>/dev/null | grep -Eq "[.]${SCREEN_NAME}[[:space:]]"; th
 fi
 
 exec "$SCREEN_BIN" -dmS "$SCREEN_NAME" -L -Logfile "$SCREEN_LOG" \
+    env OPENMPRA_WORKERS="$WORKERS" \
     /usr/bin/flock -n "$LOCK_FILE" "$SUPERVISOR"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import os
+import signal
 import shutil
 import subprocess
 import threading
@@ -292,6 +293,47 @@ def read_agent_response(response_path: Path, stdout: str) -> str:
     return (stdout or "").strip()
 
 
+def terminate_codex_process(process: subprocess.Popen[str]) -> None:
+    """Terminate Codex and any sandbox descendants without leaving pipes open."""
+
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            if process.poll() is None:
+                process.terminate()
+    else:
+        if process.poll() is not None:
+            return
+        process.terminate()
+
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            if process.poll() is None:
+                process.kill()
+    else:
+        if process.poll() is None:
+            process.kill()
+
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        # The caller uses a bounded communicate() cleanup below as a final
+        # guard against a broken descendant holding a pipe open.
+        pass
+
+
 def run_codex_invocation(
     command: list[str],
     prompt: str,
@@ -318,6 +360,7 @@ def run_codex_invocation(
             text=True,
             encoding="utf-8",
             errors="replace",
+            start_new_session=(os.name == "posix"),
         )
         if workspace_dir is not None and max_workspace_bytes is not None:
 
@@ -326,7 +369,7 @@ def run_codex_invocation(
                     if directory_size_bytes(workspace_dir) > max_workspace_bytes:
                         storage_exceeded.set()
                         try:
-                            process.kill()
+                            terminate_codex_process(process)
                         except (OSError, AttributeError):
                             pass
                         return
@@ -344,8 +387,19 @@ def run_codex_invocation(
         except subprocess.TimeoutExpired as exc:
             partial_stdout = process_text(exc.stdout)
             partial_stderr = process_text(exc.stderr)
-            process.kill()
-            remaining_stdout, remaining_stderr = process.communicate()
+            terminate_codex_process(process)
+            try:
+                remaining_stdout, remaining_stderr = process.communicate(
+                    timeout=10
+                )
+            except subprocess.TimeoutExpired as cleanup_exc:
+                # A descendant outside the expected process group should not
+                # make a timed-out worker hang forever while draining pipes.
+                remaining_stdout = process_text(cleanup_exc.stdout)
+                remaining_stderr = process_text(cleanup_exc.stderr)
+                for stream in (process.stdout, process.stderr):
+                    if stream is not None:
+                        stream.close()
             stdout = partial_stdout + process_text(remaining_stdout)
             stderr = partial_stderr + process_text(remaining_stderr)
             timed_out = True
