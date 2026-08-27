@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from typing import Any
@@ -20,13 +21,33 @@ from openmpra_utils import (
 )
 
 
-def is_withdrawn_or_retracted(raw: dict[str, Any]) -> bool:
-    """Exclude records explicitly marked as withdrawn or retracted."""
+PARATEXT_TITLE_RE = re.compile(
+    r"^\s*(?:additional|supplementary|supplemental|supporting)\s+"
+    r"(?:file|table|data|dataset|information)\b"
+    r"|^\s*faculty\s+opinions?\s+recommendation\b",
+    flags=re.IGNORECASE,
+)
+
+
+def is_non_study_paratext(raw: dict[str, Any]) -> bool:
+    """Exclude OpenAlex supplementary/editorial records, including old caches."""
 
     if raw.get("is_retracted") is True or raw.get("type") == "retraction":
         return True
+    if raw.get("is_paratext") is True:
+        return True
     title = raw.get("title") or raw.get("display_name") or ""
-    return bool(WITHDRAWN_TITLE_RE.match(str(title)))
+    title_text = str(title)
+    return bool(
+        WITHDRAWN_TITLE_RE.match(title_text)
+        or PARATEXT_TITLE_RE.match(title_text)
+    )
+
+
+def is_withdrawn_or_retracted(raw: dict[str, Any]) -> bool:
+    """Backward-compatible name for the selector's non-study filter."""
+
+    return is_non_study_paratext(raw)
 
 
 def merge_work(
@@ -36,7 +57,7 @@ def merge_work(
 ) -> None:
     """Insert or merge one work, using its OpenAlex ID as the unique key."""
 
-    if is_withdrawn_or_retracted(raw):
+    if is_non_study_paratext(raw):
         return
 
     work_id = normalize_work_id(raw.get("openalex_id") or raw.get("id"))
@@ -124,7 +145,7 @@ def canonical_publication_rank(
 def deduplicate_publications(works: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Collapse DOI duplicates and matching preprint/journal versions."""
 
-    works = [work for work in works if not is_withdrawn_or_retracted(work)]
+    works = [work for work in works if not is_non_study_paratext(work)]
     if not works:
         return []
 

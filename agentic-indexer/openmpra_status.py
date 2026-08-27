@@ -22,6 +22,7 @@ from openmpra_config import (
     USAGE_PAUSE_PATH,
 )
 from openmpra_package import database_study_records
+from openmpra_selector import deduplicate_publications
 from openmpra_utils import (
     generate_openmpra_id,
     normalize_work_id,
@@ -286,14 +287,24 @@ def append_final_status_summary(
 
 
 def write_usage_pause_state(record: dict[str, Any]) -> None:
-    """Atomically publish quota state for the persistent supervisor."""
+    """Atomically publish account/rate-limit state for the supervisor."""
+
+    pause_reason = str(record.get("pause_reason") or "account_usage")
 
     payload = {
         "record_type": "usage_pause",
         "detected_at_utc": utc_now(),
+        "pause_reason": pause_reason,
         "resume_at_utc": record.get("usage_resume_at_utc"),
         "openalex_id": record.get("openalex_id"),
-        "error": str(record.get("error") or "Codex usage limit reached")[:800],
+        "error": str(
+            record.get("error")
+            or (
+                "Codex request rate limit reached"
+                if pause_reason == "rate_limit"
+                else "Codex account usage limit reached"
+            )
+        )[:800],
     }
     temporary_path = USAGE_PAUSE_PATH.with_name(
         f".{USAGE_PAUSE_PATH.name}.{os.getpid()}.tmp"
@@ -360,8 +371,13 @@ def evaluate_new_works(
     max_package_files: int,
     max_agent_workspace_bytes: int,
     retry_unavailable: bool = False,
+    probe_only: bool = False,
 ) -> tuple[int, int, int, bool]:
-    """Evaluate unseen works with bounded concurrency and quota pausing."""
+    """Evaluate unseen works with bounded concurrency and pause-aware resume."""
+
+    # This protects runs using a legacy cache and also prevents two equivalent
+    # publication versions from being handed to separate workers in one run.
+    works = deduplicate_publications(works)
 
     prior_attempt_records = result_records_from_log()
     completed_records = completed_result_records(retry_unavailable=retry_unavailable)
@@ -376,8 +392,9 @@ def evaluate_new_works(
         # its journal ID.
         return any(same_publication(work, record) for record in completed_records)
 
-    pending = [work for work in works if not already_completed(work)]
-    skipped = len(works) - len(pending)
+    all_pending = [work for work in works if not already_completed(work)]
+    skipped = len(works) - len(all_pending)
+    pending = all_pending[:1] if probe_only else all_pending
 
     if not pending:
         progress_bar(len(works), len(works), 0)
@@ -483,10 +500,12 @@ def evaluate_new_works(
                             package_status="agent_exception",
                         )
                     completed_count += 1
-                    run_attempt_records.append(record)
                     if record.get("package_status") == "moved":
                         moved += 1
-                    if record.get("usage_limited") or record.get("status") == "paused":
+                    is_paused_record = bool(
+                        record.get("pause_reason") or record.get("status") == "paused"
+                    )
+                    if is_paused_record:
                         paused = True
                         pause_record = pause_record or record
                     elif record.get("status") != "completed":
@@ -503,8 +522,13 @@ def evaluate_new_works(
                             sys.stderr.write(
                                 "\nAdditional agent failures will be summarized at the end.\n"
                             )
-                    output.write(json.dumps(record, ensure_ascii=False) + "\n")
-                    output.flush()
+                    # A failed recovery probe must update the pause state but
+                    # must not append another copy of the same paused attempt.
+                    suppress_probe_pause = probe_only and is_paused_record
+                    if not suppress_probe_pause:
+                        run_attempt_records.append(record)
+                        output.write(json.dumps(record, ensure_ascii=False) + "\n")
+                        output.flush()
                     processed += 1
                     progress_bar(len(works), processed, len(futures))
 
@@ -524,27 +548,28 @@ def evaluate_new_works(
         else:
             clear_usage_pause_state()
 
-        append_final_status_summary(
-            output,
-            works,
-            prior_attempt_records,
-            run_attempt_records,
-            database_records,
-            skipped,
-            classification_timeout_seconds,
-            collection_timeout_seconds,
-            max_package_bytes,
-            max_single_file_bytes,
-            max_package_files,
-            max_agent_workspace_bytes,
-            retry_unavailable,
-            paused_this_run=paused,
-            usage_resume_at_utc=(
-                pause_record.get("usage_resume_at_utc")
-                if pause_record is not None
-                else None
-            ),
-        )
+        if not (probe_only and paused):
+            append_final_status_summary(
+                output,
+                works,
+                prior_attempt_records,
+                run_attempt_records,
+                database_records,
+                skipped,
+                classification_timeout_seconds,
+                collection_timeout_seconds,
+                max_package_bytes,
+                max_single_file_bytes,
+                max_package_files,
+                max_agent_workspace_bytes,
+                retry_unavailable,
+                paused_this_run=paused,
+                usage_resume_at_utc=(
+                    pause_record.get("usage_resume_at_utc")
+                    if pause_record is not None
+                    else None
+                ),
+            )
 
     sys.stderr.write("\n")
     sys.stderr.write(
@@ -553,8 +578,14 @@ def evaluate_new_works(
     if moved:
         sys.stderr.write(f"Moved {moved} validated MPRA package(s) into {DB_ROOT}.\n")
     if paused:
+        pause_reason = str((pause_record or {}).get("pause_reason") or "account_usage")
+        pause_label = (
+            "account usage exhaustion"
+            if pause_reason == "account_usage"
+            else "transient request rate limiting"
+        )
         sys.stderr.write(
-            "Usage limit reached; the run is paused before any more work is "
+            f"Codex {pause_label}; the run is paused before any more work is "
             "scheduled.\n"
         )
     if failed:

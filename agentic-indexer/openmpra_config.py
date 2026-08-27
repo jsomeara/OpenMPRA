@@ -15,8 +15,13 @@ PAGE_SIZE = 200
 # account or overwhelm the upstream services.
 MAX_AGENTS = 10
 USAGE_PAUSE_EXIT_CODE = 75
+USAGE_RESUMED_EXIT_CODE = 76
 CODEX_MODEL = "gpt-5.6-luna"
 CODEX_REASONING_EFFORT = "high"
+# A small launch gap prevents a ten-worker burst from being mistaken for an
+# account-wide exhaustion event by the Codex service.  The worker ceiling is
+# still ten; this only staggers request starts.
+CODEX_START_SPACING_SECONDS = 2.0
 CLASSIFICATION_TIMEOUT_SECONDS = 240
 COLLECTION_TIMEOUT_SECONDS = 900
 MAX_PACKAGE_REPAIR_ATTEMPTS = 2

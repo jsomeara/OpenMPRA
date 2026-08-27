@@ -16,6 +16,7 @@ from openmpra_config import (
     CODEX_AUTH_PATH,
     CODEX_MODEL,
     CODEX_REASONING_EFFORT,
+    CODEX_START_SPACING_SECONDS,
     HOST_HOME,
     MAX_PACKAGE_REPAIR_ATTEMPTS,
     PROJECT_ROOT,
@@ -29,15 +30,30 @@ from openmpra_utils import (
     normalize_work_id,
     openmpra_id_for_work,
     process_text,
+    codex_pause_reason,
     subprocess_diagnostic,
     utc_now,
-    usage_limit_detected,
     usage_resume_at_utc,
 )
 
 
 _ACTIVE_AGENT_DIRS: set[Path] = set()
 _ACTIVE_AGENT_DIRS_LOCK = threading.Lock()
+_CODEX_START_LOCK = threading.Lock()
+_NEXT_CODEX_START = 0.0
+
+
+def wait_for_codex_start_slot() -> None:
+    """Stagger request starts while retaining the configured worker ceiling."""
+
+    global _NEXT_CODEX_START
+    with _CODEX_START_LOCK:
+        now = time.monotonic()
+        scheduled = max(now, _NEXT_CODEX_START)
+        _NEXT_CODEX_START = scheduled + CODEX_START_SPACING_SECONDS
+    delay = scheduled - now
+    if delay > 0:
+        time.sleep(delay)
 
 
 def render_agent_prompt(
@@ -293,6 +309,7 @@ def run_codex_invocation(
     storage_exceeded = threading.Event()
     monitor_thread: threading.Thread | None = None
     try:
+        wait_for_codex_start_slot()
         process = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
@@ -335,12 +352,15 @@ def run_codex_invocation(
 
         returncode = process.returncode
         response = read_agent_response(response_path, stdout)
-        usage_limited = usage_limit_detected(stderr, stdout, response)
-        resume_at_utc = usage_resume_at_utc(stderr, stdout, response)
         if storage_exceeded.is_set():
             stderr = (stderr or "") + (
                 f"\nAgent workspace exceeded {format_bytes(max_workspace_bytes or 0)}"
             )
+        # Only the CLI's stderr is eligible for pause detection.  Searching
+        # stdout or the model's answer made an ordinary scientific answer
+        # containing words such as "rate limit" look like an outage.
+        pause_reason = codex_pause_reason(stderr)
+        resume_at_utc = usage_resume_at_utc(stderr)
         return {
             "response": response,
             "stdout": stdout,
@@ -348,7 +368,9 @@ def run_codex_invocation(
             "returncode": returncode,
             "timed_out": timed_out,
             "storage_exceeded": storage_exceeded.is_set(),
-            "usage_limited": usage_limited,
+            "usage_limited": pause_reason == "account_usage",
+            "rate_limited": pause_reason == "rate_limit",
+            "pause_reason": pause_reason,
             "usage_resume_at_utc": resume_at_utc,
             "duration_seconds": round(time.monotonic() - started, 2),
         }
@@ -377,6 +399,8 @@ def agent_record(
     db_path: Path | None = None,
     package_repair_attempts: int = 0,
     usage_limited: bool = False,
+    rate_limited: bool = False,
+    pause_reason: str | None = None,
     usage_resume_at_utc: str | None = None,
 ) -> dict[str, Any]:
     """Build one candidate attempt with classification separate from packaging."""
@@ -411,8 +435,11 @@ def agent_record(
         "reasoning_effort": CODEX_REASONING_EFFORT,
         "package_repair_attempts": package_repair_attempts,
         "usage_limited": usage_limited,
+        "rate_limited": rate_limited,
         "completed_at_utc": utc_now(),
     }
+    if pause_reason:
+        record["pause_reason"] = pause_reason
     if usage_resume_at_utc:
         record["usage_resume_at_utc"] = usage_resume_at_utc
     if db_path is not None:
@@ -519,10 +546,21 @@ def run_agent(
         classification_response = classification_result["response"]
         classification_duration = classification_result["duration_seconds"]
         returncode = classification_result["returncode"]
-        if classification_result.get("usage_limited"):
+        if classification_result.get("pause_reason"):
             classification_status = "usage_limited"
             resume_at_utc = classification_result.get("usage_resume_at_utc")
-            error = "Codex usage limit reached; this work was paused before classification."
+            pause_reason = classification_result["pause_reason"]
+            if pause_reason == "account_usage":
+                error = (
+                    "Codex account usage limit reached; this work was paused "
+                    "before classification."
+                )
+            else:
+                classification_status = "rate_limited"
+                error = (
+                    "Codex request rate limit reached; this work was paused "
+                    "before classification."
+                )
             if resume_at_utc:
                 error += f" Retry after {resume_at_utc}."
             return agent_record(
@@ -539,8 +577,14 @@ def run_agent(
                 classification_duration_seconds=classification_duration,
                 collection_duration_seconds=collection_duration,
                 attempt_number=attempt_number,
-                package_status="usage_limited",
-                usage_limited=True,
+                package_status=(
+                    "usage_limited"
+                    if pause_reason == "account_usage"
+                    else "rate_limited"
+                ),
+                usage_limited=pause_reason == "account_usage",
+                rate_limited=pause_reason == "rate_limit",
+                pause_reason=pause_reason,
                 usage_resume_at_utc=resume_at_utc,
             )
         if classification_result.get("storage_exceeded"):
@@ -725,10 +769,20 @@ def run_agent(
             collection_response = collection_result["response"]
             collection_duration = round(time.monotonic() - collection_started, 2)
             returncode = collection_result["returncode"]
-            if collection_result.get("usage_limited"):
-                collection_status = "usage_limited"
+            if collection_result.get("pause_reason"):
+                collection_status = collection_result["pause_reason"]
                 resume_at_utc = collection_result.get("usage_resume_at_utc")
-                error = "Codex usage limit reached; this work was paused during package collection."
+                pause_reason = collection_result["pause_reason"]
+                if pause_reason == "account_usage":
+                    error = (
+                        "Codex account usage limit reached; this work was paused "
+                        "during package collection."
+                    )
+                else:
+                    error = (
+                        "Codex request rate limit reached; this work was paused "
+                        "during package collection."
+                    )
                 if resume_at_utc:
                     error += f" Retry after {resume_at_utc}."
                 return agent_record(
@@ -745,9 +799,15 @@ def run_agent(
                     classification_duration_seconds=classification_duration,
                     collection_duration_seconds=collection_duration,
                     attempt_number=attempt_number,
-                    package_status="usage_limited",
+                    package_status=(
+                        "usage_limited"
+                        if pause_reason == "account_usage"
+                        else "rate_limited"
+                    ),
                     package_repair_attempts=package_repair_attempts,
-                    usage_limited=True,
+                    usage_limited=pause_reason == "account_usage",
+                    rate_limited=pause_reason == "rate_limit",
+                    pause_reason=pause_reason,
                     usage_resume_at_utc=resume_at_utc,
                 )
             if collection_result.get("storage_exceeded"):

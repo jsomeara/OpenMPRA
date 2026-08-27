@@ -55,8 +55,9 @@ uv run python agentic-indexer/find_mpra.py --format json --workers 10
 
 The selected works are printed to standard output. Progress and failures are
 reported on standard error. A typical run can be resumed with the same command;
-completed works are skipped. To revisit prior `Uncertain` or package-incomplete
-outcomes, add:
+completed works are skipped, equivalent publication versions are collapsed, and
+supplementary-file/editorial OpenAlex records are excluded. To revisit prior
+`Uncertain` or package-incomplete outcomes, add:
 
 ```bash
 uv run python agentic-indexer/find_mpra.py --retry-unavailable
@@ -74,14 +75,30 @@ Useful controls include `--no-exception`, `--classification-timeout`,
 - `results.poc.jsonl` — checked-in proof-of-concept results; it is separate from
   the runtime log.
 - `usage_pause.json` — a small runtime state file written when Codex reports an
-  exhausted usage limit, including its reported retry time when available.
+  account usage limit or transient request-rate limit, including its reason and
+  reported retry time when available. A recovery probe retries one work at a
+  time, so an unavailable account cannot create duplicate pause records.
 - `selected_works.json` — a validated cache of the OpenAlex selector so a
-  resumed run does not repeatedly enumerate the same citation graph.
+  resumed run does not repeatedly enumerate the same citation graph. Legacy
+  caches are sanitized before use.
 
 When `usage_pause.json` is written, the current run stops scheduling new agents
-and exits with code 75. A persistent supervisor can wait until the recorded
-retry time and invoke the resumable command again. This prevents quota errors
-from being recorded as thousands of ordinary candidate failures.
+and exits with code 75. A persistent supervisor waits until the recorded retry
+time (or a bounded fallback), probes one candidate, and resumes the full queue
+only after that probe succeeds. Account exhaustion and transient 429/rate-limit
+responses are recorded separately; model response text is never used to infer a
+pause. This prevents quota errors from being recorded as thousands of ordinary
+candidate failures.
+
+To audit or consolidate duplicate packages already present in `db/`, run the
+maintenance tool from the project root. It is dry-run by default; `--apply`
+moves removed directories and the pre-repair log into a timestamped adjacent
+backup rather than deleting them:
+
+```bash
+uv run python agentic-indexer/deduplicate_db.py
+uv run python agentic-indexer/deduplicate_db.py --apply
+```
 
 For a long-running host, launch `run_openmpra_supervised.sh` inside GNU screen
 through `ensure_openmpra_screen.sh`. Running the latter from both `@reboot` and

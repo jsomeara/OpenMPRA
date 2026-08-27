@@ -23,10 +23,10 @@ from openmpra_config import (
 
 
 ANSI_ESCAPE_RE = re.compile(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
-USAGE_LIMIT_PATTERNS = (
+ACCOUNT_USAGE_LIMIT_PATTERNS = (
     re.compile(
         r"(?:you(?:'ve| have)?\s+)?(?:hit|reached|exceeded|exhausted|ran\s+out\s+of)"
-        r".{0,100}(?:usage|credit|quota|rate)\s+limit",
+        r".{0,100}(?:usage|credit|quota)\s+limit",
         flags=re.IGNORECASE | re.DOTALL,
     ),
     re.compile(
@@ -35,7 +35,12 @@ USAGE_LIMIT_PATTERNS = (
         flags=re.IGNORECASE | re.DOTALL,
     ),
     re.compile(r"codex/settings/usage|purchase\s+more\s+credits", flags=re.IGNORECASE),
-    re.compile(r"\b(?:HTTP\s*)?429\b|too\s+many\s+requests|rate\s+limit", flags=re.IGNORECASE),
+)
+RATE_LIMIT_PATTERNS = (
+    re.compile(
+        r"\b(?:HTTP\s*)?429\b|too\s+many\s+requests|rate\s+limit|retry-after",
+        flags=re.IGNORECASE,
+    ),
 )
 USAGE_RETRY_AT_RE = re.compile(
     r"try\s+again\s+at\s+([A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?,\s+\d{4}\s+"
@@ -152,9 +157,15 @@ def author_surnames(authors: list[Any]) -> set[str]:
 def same_publication(first: dict[str, Any], second: dict[str, Any]) -> bool:
     """Identify duplicate publication versions conservatively."""
 
-    first_doi = normalized_doi(first.get("doi"))
-    second_doi = normalized_doi(second.get("doi"))
-    if first_doi and second_doi and first_doi == second_doi:
+    first_dois = {normalized_doi(first.get("doi"))}
+    first_dois.update(normalized_doi(value) for value in first.get("dois") or [])
+    second_dois = {normalized_doi(second.get("doi"))}
+    second_dois.update(
+        normalized_doi(value) for value in second.get("dois") or []
+    )
+    first_dois.discard("")
+    second_dois.discard("")
+    if first_dois & second_dois:
         return True
 
     first_title = normalized_title(first.get("title"))
@@ -251,11 +262,34 @@ def process_text(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
-def usage_limit_detected(*outputs: Any) -> bool:
-    """Return whether Codex reported exhausted usage or a quota response."""
+def account_usage_limit_detected(*outputs: Any) -> bool:
+    """Return whether Codex reported account usage exhaustion."""
 
     combined = "\n".join(strip_ansi(output) for output in outputs if output)
-    return any(pattern.search(combined) for pattern in USAGE_LIMIT_PATTERNS)
+    return any(pattern.search(combined) for pattern in ACCOUNT_USAGE_LIMIT_PATTERNS)
+
+
+def rate_limit_detected(*outputs: Any) -> bool:
+    """Return whether Codex reported a transient request-rate limit."""
+
+    combined = "\n".join(strip_ansi(output) for output in outputs if output)
+    return any(pattern.search(combined) for pattern in RATE_LIMIT_PATTERNS)
+
+
+def usage_limit_detected(*outputs: Any) -> bool:
+    """Backward-compatible alias for account usage exhaustion detection."""
+
+    return account_usage_limit_detected(*outputs)
+
+
+def codex_pause_reason(*outputs: Any) -> str | None:
+    """Classify Codex diagnostics without inspecting the model's answer text."""
+
+    if account_usage_limit_detected(*outputs):
+        return "account_usage"
+    if rate_limit_detected(*outputs):
+        return "rate_limit"
+    return None
 
 
 def usage_resume_at_utc(*outputs: Any) -> str | None:

@@ -24,6 +24,8 @@ from openmpra_config import (
 from openmpra_utils import (
     format_bytes,
     normalize_work_id,
+    normalized_doi,
+    same_publication,
     valid_iso_date,
     valid_iso_timestamp,
 )
@@ -258,6 +260,28 @@ def handoff_study_package(
         if DB_ROOT.is_symlink() or not DB_ROOT.is_dir():
             return None, [f"database path is not a normal directory: {DB_ROOT}"]
 
+        candidate_ids = {normalize_work_id(work.get("openalex_id"))}
+        candidate_ids.update(
+            normalize_work_id(value) for value in work.get("merged_openalex_ids") or []
+        )
+        candidate_ids.discard("")
+        for existing in database_study_records():
+            existing_ids = {normalize_work_id(existing.get("openalex_id"))}
+            existing_ids.update(
+                normalize_work_id(value)
+                for value in existing.get("merged_openalex_ids") or []
+            )
+            existing_ids.discard("")
+            if candidate_ids & existing_ids or same_publication(work, existing):
+                # A concurrent equivalent candidate may have completed while
+                # this worker was collecting.  Keep one canonical package and
+                # report it as a successful handoff instead of creating a
+                # second random-ID directory.
+                canonical_id = str(existing["openmpra_id"])
+                work["openmpra_id"] = canonical_id
+                shutil.rmtree(package_dir, ignore_errors=True)
+                return DB_ROOT / canonical_id, []
+
         destination = DB_ROOT / openmpra_id
         if destination.exists() or destination.is_symlink():
             return None, [f"database destination already exists: {destination}"]
@@ -304,6 +328,15 @@ def database_study_records() -> list[dict[str, Any]]:
         ]
         if not normalized_ids:
             continue
+        dois = []
+        for link in metadata.get("links") or []:
+            link_text = str(link)
+            marker = "doi.org/"
+            if marker not in link_text.casefold():
+                continue
+            doi = normalized_doi(link_text)
+            if doi and doi not in dois:
+                dois.append(doi)
 
         records.append(
             {
@@ -313,7 +346,8 @@ def database_study_records() -> list[dict[str, Any]]:
                 "openmpra_id": openmpra_id,
                 "title": metadata.get("name", ""),
                 "authors": metadata.get("authors", []),
-                "doi": "",
+                "doi": dois[0] if dois else "",
+                "dois": dois,
                 "assay_classification": "MPRA",
                 "status": "completed",
                 "package_status": "moved",

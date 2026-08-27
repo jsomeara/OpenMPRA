@@ -31,8 +31,9 @@ from openmpra_config import (
     PROMPT_PATH,
     SELECTOR_CACHE_PATH,
     USAGE_PAUSE_EXIT_CODE,
+    USAGE_RESUMED_EXIT_CODE,
 )
-from openmpra_selector import print_works, selected_works
+from openmpra_selector import deduplicate_publications, print_works, selected_works
 from openmpra_status import evaluate_new_works
 from openmpra_utils import normalize_work_id
 
@@ -108,7 +109,7 @@ def load_selector_cache(include_exception: bool) -> list[dict[str, object]] | No
         return None
     if not isinstance(payload, dict):
         return None
-    if payload.get("cache_version") != 1:
+    if payload.get("cache_version") not in {1, 2}:
         return None
     if payload.get("include_exception") is not include_exception:
         return None
@@ -122,14 +123,17 @@ def load_selector_cache(include_exception: bool) -> list[dict[str, object]] | No
         for work in works
     ):
         return None
-    return works
+    # Older runtime caches were seeded from raw OpenAlex attempts and could
+    # contain supplementary-file records.  Normalize them before they reach
+    # the agent scheduler so a stale cache cannot recreate those duplicates.
+    return deduplicate_publications(works)
 
 
 def save_selector_cache(works: list[dict[str, object]], include_exception: bool) -> None:
     """Atomically save selector results; a cache failure must not lose a run."""
 
     payload = {
-        "cache_version": 1,
+        "cache_version": 2,
         "cached_at_utc": datetime.now(timezone.utc).isoformat(),
         "include_exception": include_exception,
         "core_selector": list(CORE_SELECTOR),
@@ -231,6 +235,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="ignore the local OpenAlex selector cache and enumerate it again",
     )
+    parser.add_argument(
+        "--usage-probe",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
     return parser.parse_args()
 
 
@@ -266,6 +275,8 @@ def main() -> int:
             f"Loaded {len(works)} selector works from {SELECTOR_CACHE_PATH}.",
             file=sys.stderr,
         )
+        # Rewrite a legacy or unsanitized cache atomically after normalization.
+        save_selector_cache(works, include_exception)
     else:
         print("Querying OpenAlex for selector works...", file=sys.stderr)
         works = selected_works(
@@ -280,7 +291,7 @@ def main() -> int:
         save_selector_cache(works, include_exception)
     print_works(works, args.format)
     print(f"Selected {len(works)} unique works.", file=sys.stderr)
-    _, _, failures, paused = evaluate_new_works(
+    processed, _, failures, paused = evaluate_new_works(
         works,
         prompt_template,
         definition_text,
@@ -293,16 +304,20 @@ def main() -> int:
         args.max_package_files,
         max_agent_workspace_bytes,
         args.retry_unavailable,
+        probe_only=args.usage_probe,
     )
     if paused:
         sys.stderr.write(
-            "Usage is exhausted; pausing before more agents are started. "
-            "The supervisor will resume from the recorded retry time.\n"
+            "Codex access is paused; no more agents will be started until the "
+            "recorded retry probe succeeds.\n"
         )
         return USAGE_PAUSE_EXIT_CODE
     if failures:
         sys.stderr.write("Run completed with errors; see results.jsonl for details.\n")
         return 1
+    if args.usage_probe and processed:
+        sys.stderr.write("Codex usage probe succeeded; resuming the full queue.\n")
+        return USAGE_RESUMED_EXIT_CODE
     return 0
 
 
