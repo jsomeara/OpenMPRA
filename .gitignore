@@ -12,3 +12,4 @@ agentic-indexer/.graceful-exit
 agentic-indexer/.stop-requested
 agentic-indexer/.supervisor.lock
 agentic-indexer/screen.log
+agentic-indexer/selected_works.json

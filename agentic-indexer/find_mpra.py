@@ -12,6 +12,9 @@ under /tmp and the final packages are validated before being moved into db/.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
+import json
+import os
 import sys
 
 from openmpra_agent import validate_agent_runtime
@@ -26,6 +29,7 @@ from openmpra_config import (
     FORMAT_PATH,
     MAX_AGENTS,
     PROMPT_PATH,
+    SELECTOR_CACHE_PATH,
     USAGE_PAUSE_EXIT_CODE,
 )
 from openmpra_selector import print_works, selected_works
@@ -91,6 +95,60 @@ def positive_float(value: str) -> float:
     if parsed <= 0:
         raise argparse.ArgumentTypeError("must be greater than zero")
     return parsed
+
+
+def load_selector_cache(include_exception: bool) -> list[dict[str, object]] | None:
+    """Load a validated selector result so retries do not re-hit OpenAlex."""
+
+    if not SELECTOR_CACHE_PATH.is_file():
+        return None
+    try:
+        payload = json.loads(SELECTOR_CACHE_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("cache_version") != 1:
+        return None
+    if payload.get("include_exception") is not include_exception:
+        return None
+    if payload.get("core_selector") != list(CORE_SELECTOR):
+        return None
+    works = payload.get("works")
+    if not isinstance(works, list):
+        return None
+    if any(
+        not isinstance(work, dict) or not normalize_work_id(work.get("openalex_id"))
+        for work in works
+    ):
+        return None
+    return works
+
+
+def save_selector_cache(works: list[dict[str, object]], include_exception: bool) -> None:
+    """Atomically save selector results; a cache failure must not lose a run."""
+
+    payload = {
+        "cache_version": 1,
+        "cached_at_utc": datetime.now(timezone.utc).isoformat(),
+        "include_exception": include_exception,
+        "core_selector": list(CORE_SELECTOR),
+        "works": works,
+    }
+    temporary_path = SELECTOR_CACHE_PATH.with_name(
+        f".{SELECTOR_CACHE_PATH.name}.{os.getpid()}.tmp"
+    )
+    try:
+        SELECTOR_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with temporary_path.open("w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary_path.replace(SELECTOR_CACHE_PATH)
+    except OSError as exc:
+        print(f"Warning: could not save selector cache: {exc}", file=sys.stderr)
+        temporary_path.unlink(missing_ok=True)
 
 
 def parse_args() -> argparse.Namespace:
@@ -168,6 +226,11 @@ def parse_args() -> argparse.Namespace:
             "and timed-out attempts are always retried"
         ),
     )
+    parser.add_argument(
+        "--refresh-selector",
+        action="store_true",
+        help="ignore the local OpenAlex selector cache and enumerate it again",
+    )
     return parser.parse_args()
 
 
@@ -197,16 +260,24 @@ def main() -> int:
 
     core_ids = selector_ids()
     include_exception = not args.no_exception
-    print("Querying OpenAlex for selector works...", file=sys.stderr)
-    works = selected_works(
-        core_ids,
-        EXCEPTION_ID,
-        EXCEPTION_TITLE,
-        EXCEPTION_AUTHORS,
-        EXCEPTION_DOI,
-        EXCEPTION_YEAR,
-        include_exception,
-    )
+    works = None if args.refresh_selector else load_selector_cache(include_exception)
+    if works is not None:
+        print(
+            f"Loaded {len(works)} selector works from {SELECTOR_CACHE_PATH}.",
+            file=sys.stderr,
+        )
+    else:
+        print("Querying OpenAlex for selector works...", file=sys.stderr)
+        works = selected_works(
+            core_ids,
+            EXCEPTION_ID,
+            EXCEPTION_TITLE,
+            EXCEPTION_AUTHORS,
+            EXCEPTION_DOI,
+            EXCEPTION_YEAR,
+            include_exception,
+        )
+        save_selector_cache(works, include_exception)
     print_works(works, args.format)
     print(f"Selected {len(works)} unique works.", file=sys.stderr)
     _, _, failures, paused = evaluate_new_works(

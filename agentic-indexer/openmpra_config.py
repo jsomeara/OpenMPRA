@@ -28,6 +28,7 @@ FORMAT_PATH = PROJECT_ROOT / "FORMAT.md"
 RESULTS_PATH = PROJECT_ROOT / "results.jsonl"
 DB_ROOT = PROJECT_ROOT / "db"
 USAGE_PAUSE_PATH = PROJECT_ROOT / "usage_pause.json"
+SELECTOR_CACHE_PATH = PROJECT_ROOT / "selected_works.json"
 
 HOST_HOME = Path.home()
 HOST_CODEX_HOME = Path(

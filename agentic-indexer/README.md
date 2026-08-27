@@ -64,8 +64,8 @@ uv run python agentic-indexer/find_mpra.py --retry-unavailable
 
 Useful controls include `--no-exception`, `--classification-timeout`,
 `--collection-timeout`, `--max-package-gib`, `--max-file-mib`,
-`--max-package-files`, and `--max-agent-workspace-gib`. See `--help` for the
-defaults and full descriptions.
+`--max-package-files`, `--max-agent-workspace-gib`, and
+`--refresh-selector`. See `--help` for the defaults and full descriptions.
 
 ## Outputs
 
@@ -75,6 +75,8 @@ defaults and full descriptions.
   the runtime log.
 - `usage_pause.json` — a small runtime state file written when Codex reports an
   exhausted usage limit, including its reported retry time when available.
+- `selected_works.json` — a validated cache of the OpenAlex selector so a
+  resumed run does not repeatedly enumerate the same citation graph.
 
 When `usage_pause.json` is written, the current run stops scheduling new agents
 and exits with code 75. A persistent supervisor can wait until the recorded
