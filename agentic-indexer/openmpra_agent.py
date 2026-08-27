@@ -416,9 +416,10 @@ def run_codex_invocation(
             stderr = (stderr or "") + (
                 f"\nAgent workspace exceeded {format_bytes(max_workspace_bytes or 0)}"
             )
-        # Only the CLI's stderr is eligible for pause detection.  Searching
-        # stdout or the model's answer made an ordinary scientific answer
-        # containing words such as "rate limit" look like an outage.
+        # Only the CLI's stderr is eligible for pause detection, and the
+        # helper filters HTTP errors emitted by curl/wget inside the agent.
+        # Searching stdout or the model's answer made ordinary scientific
+        # answers containing words such as "rate limit" look like an outage.
         pause_reason = codex_pause_reason(stderr)
         resume_at_utc = usage_resume_at_utc(stderr)
         return {

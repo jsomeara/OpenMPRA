@@ -42,6 +42,10 @@ RATE_LIMIT_PATTERNS = (
         flags=re.IGNORECASE,
     ),
 )
+NON_CODEX_HTTP_ERROR_RE = re.compile(
+    r"^\s*(?:curl|wget):\s*",
+    flags=re.IGNORECASE,
+)
 USAGE_RETRY_AT_RE = re.compile(
     r"try\s+again\s+at\s+([A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?,\s+\d{4}\s+"
     r"\d{1,2}:\d{2}\s*[AP]M)",
@@ -265,15 +269,32 @@ def process_text(value: Any) -> str:
 def account_usage_limit_detected(*outputs: Any) -> bool:
     """Return whether Codex reported account usage exhaustion."""
 
-    combined = "\n".join(strip_ansi(output) for output in outputs if output)
+    combined = _codex_diagnostic_text(*outputs)
     return any(pattern.search(combined) for pattern in ACCOUNT_USAGE_LIMIT_PATTERNS)
 
 
 def rate_limit_detected(*outputs: Any) -> bool:
     """Return whether Codex reported a transient request-rate limit."""
 
-    combined = "\n".join(strip_ansi(output) for output in outputs if output)
+    combined = _codex_diagnostic_text(*outputs)
     return any(pattern.search(combined) for pattern in RATE_LIMIT_PATTERNS)
+
+
+def _codex_diagnostic_text(*outputs: Any) -> str:
+    """Keep Codex diagnostics while excluding HTTP errors from agent tools."""
+
+    lines: list[str] = []
+    for output in outputs:
+        if not output:
+            continue
+        for line in strip_ansi(output).splitlines():
+            # Agents commonly use curl/wget to retrieve source material. A
+            # source returning HTTP 429 is a per-work retrieval failure, not a
+            # Codex account or API rate limit for the whole queue.
+            if NON_CODEX_HTTP_ERROR_RE.match(line):
+                continue
+            lines.append(line)
+    return "\n".join(lines)
 
 
 def usage_limit_detected(*outputs: Any) -> bool:
