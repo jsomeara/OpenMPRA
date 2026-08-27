@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 from collections import Counter
 import json
+import os
 import sys
 import time
 import uuid
@@ -18,6 +19,7 @@ from openmpra_config import (
     OPENMPRA_ID_RE,
     RESULTS_PATH,
     SUMMARY_RECORD_TYPE,
+    USAGE_PAUSE_PATH,
 )
 from openmpra_package import database_study_records
 from openmpra_utils import (
@@ -224,6 +226,8 @@ def append_final_status_summary(
     max_package_files: int,
     max_agent_workspace_bytes: int,
     retry_unavailable: bool,
+    paused_this_run: bool = False,
+    usage_resume_at_utc: str | None = None,
 ) -> dict[str, Any]:
     """Append one compact, retry-collapsed status record to results.jsonl."""
 
@@ -241,7 +245,11 @@ def append_final_status_summary(
     status_counts = Counter(row["status"] for row in rows)
     package_status_counts = Counter(row["package_status"] for row in rows)
     failed_this_run = sum(
-        record.get("status") != "completed" for record in run_attempt_records
+        record.get("status") not in {"completed", "paused"}
+        for record in run_attempt_records
+    )
+    paused_records = sum(
+        record.get("status") == "paused" for record in run_attempt_records
     )
     summary = {
         "record_type": SUMMARY_RECORD_TYPE,
@@ -252,6 +260,8 @@ def append_final_status_summary(
         "processed_this_run": len(run_attempt_records),
         "skipped_this_run": skipped_this_run,
         "failed_this_run": failed_this_run,
+        "paused_this_run": paused_records,
+        "paused": paused_this_run,
         "classification_counts": dict(classification_counts),
         "status_counts": dict(status_counts),
         "package_status_counts": dict(package_status_counts),
@@ -268,9 +278,42 @@ def append_final_status_summary(
         },
         "final_statuses": rows,
     }
+    if usage_resume_at_utc:
+        summary["usage_resume_at_utc"] = usage_resume_at_utc
     output.write(json.dumps(summary, ensure_ascii=False, separators=(",", ":")) + "\n")
     output.flush()
     return summary
+
+
+def write_usage_pause_state(record: dict[str, Any]) -> None:
+    """Atomically publish quota state for the persistent supervisor."""
+
+    payload = {
+        "record_type": "usage_pause",
+        "detected_at_utc": utc_now(),
+        "resume_at_utc": record.get("usage_resume_at_utc"),
+        "openalex_id": record.get("openalex_id"),
+        "error": str(record.get("error") or "Codex usage limit reached")[:800],
+    }
+    temporary_path = USAGE_PAUSE_PATH.with_name(
+        f".{USAGE_PAUSE_PATH.name}.{os.getpid()}.tmp"
+    )
+    USAGE_PAUSE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with temporary_path.open("w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary_path.replace(USAGE_PAUSE_PATH)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+def clear_usage_pause_state() -> None:
+    """Remove stale quota state after a run that is no longer paused."""
+
+    USAGE_PAUSE_PATH.unlink(missing_ok=True)
 
 
 def progress_bar(total: int, processed: int, active: int) -> None:
@@ -317,8 +360,8 @@ def evaluate_new_works(
     max_package_files: int,
     max_agent_workspace_bytes: int,
     retry_unavailable: bool = False,
-) -> tuple[int, int, int]:
-    """Evaluate unseen works, appending each attempt as it finishes."""
+) -> tuple[int, int, int, bool]:
+    """Evaluate unseen works with bounded concurrency and quota pausing."""
 
     prior_attempt_records = result_records_from_log()
     completed_records = completed_result_records(retry_unavailable=retry_unavailable)
@@ -338,6 +381,7 @@ def evaluate_new_works(
 
     if not pending:
         progress_bar(len(works), len(works), 0)
+        clear_usage_pause_state()
         RESULTS_PATH.parent.mkdir(parents=True, exist_ok=True)
         with RESULTS_PATH.open("a", encoding="utf-8") as output:
             append_final_status_summary(
@@ -358,7 +402,7 @@ def evaluate_new_works(
         sys.stderr.write(
             "\nNo work to do: all selected works already have completed results.\n"
         )
-        return 0, skipped, 0
+        return 0, skipped, 0, False
 
     assign_openmpra_ids(pending)
     attempt_numbers = {
@@ -370,12 +414,25 @@ def evaluate_new_works(
     processed = skipped
     failed = 0
     moved = 0
+    paused = False
+    pause_record: dict[str, Any] | None = None
     run_attempt_records: list[dict[str, Any]] = []
     progress_bar(len(works), processed, min(workers, len(pending)))
     with RESULTS_PATH.open("a", encoding="utf-8") as output:
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {
-                pool.submit(
+            pending_works = iter(pending)
+            futures: dict[
+                concurrent.futures.Future[Any], dict[str, Any]
+            ] = {}
+
+            def submit_next() -> bool:
+                if paused:
+                    return False
+                try:
+                    work = next(pending_works)
+                except StopIteration:
+                    return False
+                future = pool.submit(
                     run_agent,
                     work,
                     prompt_template,
@@ -388,78 +445,120 @@ def evaluate_new_works(
                     max_single_file_bytes,
                     max_package_files,
                     max_agent_workspace_bytes,
-                ): work
-                for work in pending
-            }
-            for future in concurrent.futures.as_completed(futures):
-                work = futures[future]
-                try:
-                    record = future.result()
-                except Exception as exc:  # Defensive fallback around worker code.
-                    started = time.monotonic()
-                    record = agent_record(
-                        work,
-                        assay_classification=None,
-                        classification_response="",
-                        collection_response="",
-                        status="failed",
-                        error=f"{type(exc).__name__}: {exc}",
-                        returncode=None,
-                        started=started,
-                        classification_status="not_run",
-                        collection_status="not_run",
-                        classification_duration_seconds=0.0,
-                        collection_duration_seconds=0.0,
-                        attempt_number=attempt_numbers[work["openalex_id"]],
-                        package_status="agent_exception",
-                    )
-                run_attempt_records.append(record)
-                if record.get("package_status") == "moved":
-                    moved += 1
-                if record.get("status") != "completed":
-                    failed += 1
-                    if failed <= 10:
-                        error = (record.get("error") or "unknown error").replace(
-                            "\n", " | "
-                        )
-                        sys.stderr.write(
-                            f"\nAgent failed for {work['openalex_id']} "
-                            f"({work.get('title', 'Untitled')}): {error[:500]}\n"
-                        )
-                    elif failed == 11:
-                        sys.stderr.write(
-                            "\nAdditional agent failures will be summarized at the end.\n"
-                        )
-                output.write(json.dumps(record, ensure_ascii=False) + "\n")
-                output.flush()
-                processed += 1
-                active = min(workers, len(works) - processed)
-                progress_bar(len(works), processed, max(0, active))
+                )
+                futures[future] = work
+                return True
 
-            append_final_status_summary(
-                output,
-                works,
-                prior_attempt_records,
-                run_attempt_records,
-                database_records,
-                skipped,
-                classification_timeout_seconds,
-                collection_timeout_seconds,
-                max_package_bytes,
-                max_single_file_bytes,
-                max_package_files,
-                max_agent_workspace_bytes,
-                retry_unavailable,
-            )
+            for _ in range(min(workers, len(pending))):
+                submit_next()
+
+            while futures:
+                done, _ = concurrent.futures.wait(
+                    futures,
+                    return_when=concurrent.futures.FIRST_COMPLETED,
+                )
+                completed_count = 0
+                for future in done:
+                    work = futures.pop(future)
+                    if future.cancelled():
+                        continue
+                    try:
+                        record = future.result()
+                    except Exception as exc:  # Defensive fallback around worker code.
+                        started = time.monotonic()
+                        record = agent_record(
+                            work,
+                            assay_classification=None,
+                            classification_response="",
+                            collection_response="",
+                            status="failed",
+                            error=f"{type(exc).__name__}: {exc}",
+                            returncode=None,
+                            started=started,
+                            classification_status="not_run",
+                            collection_status="not_run",
+                            classification_duration_seconds=0.0,
+                            collection_duration_seconds=0.0,
+                            attempt_number=attempt_numbers[work["openalex_id"]],
+                            package_status="agent_exception",
+                        )
+                    completed_count += 1
+                    run_attempt_records.append(record)
+                    if record.get("package_status") == "moved":
+                        moved += 1
+                    if record.get("usage_limited") or record.get("status") == "paused":
+                        paused = True
+                        pause_record = pause_record or record
+                    elif record.get("status") != "completed":
+                        failed += 1
+                        if failed <= 10:
+                            error = (record.get("error") or "unknown error").replace(
+                                "\n", " | "
+                            )
+                            sys.stderr.write(
+                                f"\nAgent failed for {work['openalex_id']} "
+                                f"({work.get('title', 'Untitled')}): {error[:500]}\n"
+                            )
+                        elif failed == 11:
+                            sys.stderr.write(
+                                "\nAdditional agent failures will be summarized at the end.\n"
+                            )
+                    output.write(json.dumps(record, ensure_ascii=False) + "\n")
+                    output.flush()
+                    processed += 1
+                    progress_bar(len(works), processed, len(futures))
+
+                if paused:
+                    # Never start queued work after quota exhaustion. Running
+                    # work is allowed to finish so successful records remain
+                    # durable, but cancelled work remains pending for resume.
+                    for future in list(futures):
+                        if future.cancel():
+                            futures.pop(future)
+                else:
+                    for _ in range(completed_count):
+                        submit_next()
+
+        if paused and pause_record is not None:
+            write_usage_pause_state(pause_record)
+        else:
+            clear_usage_pause_state()
+
+        append_final_status_summary(
+            output,
+            works,
+            prior_attempt_records,
+            run_attempt_records,
+            database_records,
+            skipped,
+            classification_timeout_seconds,
+            collection_timeout_seconds,
+            max_package_bytes,
+            max_single_file_bytes,
+            max_package_files,
+            max_agent_workspace_bytes,
+            retry_unavailable,
+            paused_this_run=paused,
+            usage_resume_at_utc=(
+                pause_record.get("usage_resume_at_utc")
+                if pause_record is not None
+                else None
+            ),
+        )
 
     sys.stderr.write("\n")
     sys.stderr.write(
-        f"Processed {len(pending)} pending works; skipped {skipped} completed works.\n"
+        f"Processed {len(run_attempt_records)} pending works; skipped {skipped} completed works.\n"
     )
     if moved:
         sys.stderr.write(f"Moved {moved} validated MPRA package(s) into {DB_ROOT}.\n")
+    if paused:
+        sys.stderr.write(
+            "Usage limit reached; the run is paused before any more work is "
+            "scheduled.\n"
+        )
     if failed:
         sys.stderr.write(
             f"{failed} evaluations failed or timed out; they will be retried on the next run.\n"
         )
-    return len(pending), skipped, failed
+    return len(run_attempt_records), skipped, failed, paused

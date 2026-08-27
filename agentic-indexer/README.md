@@ -47,10 +47,10 @@ Inspect the available options:
 uv run python agentic-indexer/find_mpra.py --help
 ```
 
-Run the selector and evaluate its candidates with two parallel agents:
+Run the selector and evaluate its candidates with up to ten parallel agents:
 
 ```bash
-uv run python agentic-indexer/find_mpra.py --format json --workers 2
+uv run python agentic-indexer/find_mpra.py --format json --workers 10
 ```
 
 The selected works are printed to standard output. Progress and failures are
@@ -73,6 +73,18 @@ defaults and full descriptions.
 - `db/` — validated study packages, one directory per OpenMPRA ID.
 - `results.poc.jsonl` — checked-in proof-of-concept results; it is separate from
   the runtime log.
+- `usage_pause.json` — a small runtime state file written when Codex reports an
+  exhausted usage limit, including its reported retry time when available.
+
+When `usage_pause.json` is written, the current run stops scheduling new agents
+and exits with code 75. A persistent supervisor can wait until the recorded
+retry time and invoke the resumable command again. This prevents quota errors
+from being recorded as thousands of ordinary candidate failures.
+
+For a long-running host, launch `run_openmpra_supervised.sh` inside GNU screen
+through `ensure_openmpra_screen.sh`. Running the latter from both `@reboot` and
+a periodic cron entry restores the screen session after a reboot or an
+unexpected supervisor crash.
 
 Runtime outputs in `db/` and `results.jsonl` are ignored by Git. The source
 documents, code, and proof-of-concept log remain versionable.

@@ -26,6 +26,7 @@ from openmpra_config import (
     FORMAT_PATH,
     MAX_AGENTS,
     PROMPT_PATH,
+    USAGE_PAUSE_EXIT_CODE,
 )
 from openmpra_selector import print_works, selected_works
 from openmpra_status import evaluate_new_works
@@ -208,7 +209,7 @@ def main() -> int:
     )
     print_works(works, args.format)
     print(f"Selected {len(works)} unique works.", file=sys.stderr)
-    _, _, failures = evaluate_new_works(
+    _, _, failures, paused = evaluate_new_works(
         works,
         prompt_template,
         definition_text,
@@ -222,6 +223,12 @@ def main() -> int:
         max_agent_workspace_bytes,
         args.retry_unavailable,
     )
+    if paused:
+        sys.stderr.write(
+            "Usage is exhausted; pausing before more agents are started. "
+            "The supervisor will resume from the recorded retry time.\n"
+        )
+        return USAGE_PAUSE_EXIT_CODE
     if failures:
         sys.stderr.write("Run completed with errors; see results.jsonl for details.\n")
         return 1

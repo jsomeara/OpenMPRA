@@ -22,6 +22,28 @@ from openmpra_config import (
 )
 
 
+ANSI_ESCAPE_RE = re.compile(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+USAGE_LIMIT_PATTERNS = (
+    re.compile(
+        r"(?:you(?:'ve| have)?\s+)?(?:hit|reached|exceeded|exhausted|ran\s+out\s+of)"
+        r".{0,100}(?:usage|credit|quota|rate)\s+limit",
+        flags=re.IGNORECASE | re.DOTALL,
+    ),
+    re.compile(
+        r"(?:usage|credit|quota)\s+(?:limit|balance).{0,100}"
+        r"(?:reached|exhausted|exceeded|try\s+again|purchase)",
+        flags=re.IGNORECASE | re.DOTALL,
+    ),
+    re.compile(r"codex/settings/usage|purchase\s+more\s+credits", flags=re.IGNORECASE),
+    re.compile(r"\b(?:HTTP\s*)?429\b|too\s+many\s+requests|rate\s+limit", flags=re.IGNORECASE),
+)
+USAGE_RETRY_AT_RE = re.compile(
+    r"try\s+again\s+at\s+([A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?,\s+\d{4}\s+"
+    r"\d{1,2}:\d{2}\s*[AP]M)",
+    flags=re.IGNORECASE,
+)
+
+
 def normalize_work_id(value: Any) -> str:
     """Return the bare OpenAlex work ID from an ID or OpenAlex URL."""
 
@@ -215,12 +237,97 @@ def tail(text: str, limit: int = 4000) -> str:
     return text[-limit:]
 
 
+def strip_ansi(text: Any) -> str:
+    """Remove terminal control sequences before persisting diagnostics."""
+
+    return ANSI_ESCAPE_RE.sub("", process_text(text))
+
+
 def process_text(value: Any) -> str:
     """Decode subprocess output consistently, including timeout partial output."""
 
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return value if isinstance(value, str) else ""
+
+
+def usage_limit_detected(*outputs: Any) -> bool:
+    """Return whether Codex reported exhausted usage or a quota response."""
+
+    combined = "\n".join(strip_ansi(output) for output in outputs if output)
+    return any(pattern.search(combined) for pattern in USAGE_LIMIT_PATTERNS)
+
+
+def usage_resume_at_utc(*outputs: Any) -> str | None:
+    """Parse Codex's optional human-readable retry time into UTC ISO format."""
+
+    combined = "\n".join(strip_ansi(output) for output in outputs if output)
+    match = USAGE_RETRY_AT_RE.search(combined)
+    if not match:
+        return None
+
+    value = re.sub(r"(\d{1,2})(?:st|nd|rd|th)", r"\1", match.group(1), flags=re.IGNORECASE)
+    parsed = None
+    for pattern in ("%b %d, %Y %I:%M %p", "%B %d, %Y %I:%M %p"):
+        try:
+            parsed = datetime.strptime(value, pattern)
+            break
+        except ValueError:
+            continue
+    if parsed is None:
+        return None
+
+    local_zone = datetime.now().astimezone().tzinfo or timezone.utc
+    return parsed.replace(tzinfo=local_zone).astimezone(timezone.utc).isoformat()
+
+
+def subprocess_diagnostic(
+    stderr: Any,
+    stdout: Any,
+    response: Any = "",
+    returncode: int | None = None,
+    limit: int = 1200,
+) -> str:
+    """Choose a short useful failure diagnostic without persisting prompts."""
+
+    clean_stderr = strip_ansi(stderr)
+    clean_stdout = strip_ansi(stdout)
+    clean_response = strip_ansi(response)
+    diagnostic_markers = (
+        "error",
+        "failed",
+        "exception",
+        "traceback",
+        "timed out",
+        "timeout",
+        "killed",
+        "denied",
+        "permission",
+        "429",
+        "rate limit",
+        "usage limit",
+        "quota",
+    )
+
+    def useful_lines(value: str) -> list[str]:
+        lines = []
+        for line in value.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            lowered = line.casefold()
+            if any(marker in lowered for marker in diagnostic_markers):
+                lines.append(line)
+        return lines
+
+    lines = useful_lines(clean_stderr) or useful_lines(clean_stdout)
+    if not lines:
+        lines = useful_lines(clean_response)
+    if lines:
+        return tail("\n".join(lines[-12:]), limit)
+    if returncode is not None:
+        return f"Codex exited with return code {returncode} without a diagnostic."
+    return "Codex ended without a diagnostic."
 
 
 def extract_label(response: str) -> str | None:

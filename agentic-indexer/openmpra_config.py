@@ -10,7 +10,11 @@ from pathlib import Path
 
 OPENALEX_WORKS_URL = "https://api.openalex.org/works"
 PAGE_SIZE = 200
-MAX_AGENTS = 4
+# Ten workers is the supported ceiling for the remote indexer.  Keep the
+# limit explicit so accidental unbounded concurrency cannot exhaust the
+# account or overwhelm the upstream services.
+MAX_AGENTS = 10
+USAGE_PAUSE_EXIT_CODE = 75
 CODEX_MODEL = "gpt-5.6-luna"
 CODEX_REASONING_EFFORT = "high"
 CLASSIFICATION_TIMEOUT_SECONDS = 240
@@ -23,6 +27,7 @@ DEFINITION_PATH = PROJECT_ROOT / "MPRA_DEFINITION.md"
 FORMAT_PATH = PROJECT_ROOT / "FORMAT.md"
 RESULTS_PATH = PROJECT_ROOT / "results.jsonl"
 DB_ROOT = PROJECT_ROOT / "db"
+USAGE_PAUSE_PATH = PROJECT_ROOT / "usage_pause.json"
 
 HOST_HOME = Path.home()
 HOST_CODEX_HOME = Path(

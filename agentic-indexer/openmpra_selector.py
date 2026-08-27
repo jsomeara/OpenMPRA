@@ -6,6 +6,7 @@ import json
 import sys
 import time
 from typing import Any
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -198,8 +199,34 @@ def openalex_page(anchor: str, cursor: str) -> dict[str, Any]:
         f"{OPENALEX_WORKS_URL}?{urlencode(params)}",
         headers={"User-Agent": "OpenMPRA/find_mpra.py"},
     )
-    with urlopen(request, timeout=90) as response:
-        return json.load(response)
+    for attempt in range(5):
+        try:
+            with urlopen(request, timeout=90) as response:
+                return json.load(response)
+        except HTTPError as exc:
+            retryable = exc.code in {429, 500, 502, 503, 504}
+            if not retryable or attempt == 4:
+                raise
+            retry_after = exc.headers.get("Retry-After")
+            try:
+                delay = max(1.0, min(300.0, float(retry_after)))
+            except (TypeError, ValueError):
+                delay = min(300.0, 2.0 ** (attempt + 1))
+            print(
+                f"OpenAlex returned HTTP {exc.code}; retrying in {delay:.0f}s.",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+        except (TimeoutError, URLError):
+            if attempt == 4:
+                raise
+            delay = min(300.0, 2.0 ** (attempt + 1))
+            print(
+                f"OpenAlex request failed; retrying in {delay:.0f}s.",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+    raise RuntimeError("OpenAlex request retry loop exited unexpectedly")
 
 
 def selected_works(

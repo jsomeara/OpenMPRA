@@ -29,8 +29,10 @@ from openmpra_utils import (
     normalize_work_id,
     openmpra_id_for_work,
     process_text,
-    tail,
+    subprocess_diagnostic,
     utc_now,
+    usage_limit_detected,
+    usage_resume_at_utc,
 )
 
 
@@ -332,17 +334,22 @@ def run_codex_invocation(
             timed_out = True
 
         returncode = process.returncode
+        response = read_agent_response(response_path, stdout)
+        usage_limited = usage_limit_detected(stderr, stdout, response)
+        resume_at_utc = usage_resume_at_utc(stderr, stdout, response)
         if storage_exceeded.is_set():
             stderr = (stderr or "") + (
                 f"\nAgent workspace exceeded {format_bytes(max_workspace_bytes or 0)}"
             )
         return {
-            "response": read_agent_response(response_path, stdout),
+            "response": response,
             "stdout": stdout,
             "stderr": stderr,
             "returncode": returncode,
             "timed_out": timed_out,
             "storage_exceeded": storage_exceeded.is_set(),
+            "usage_limited": usage_limited,
+            "usage_resume_at_utc": resume_at_utc,
             "duration_seconds": round(time.monotonic() - started, 2),
         }
     finally:
@@ -369,6 +376,8 @@ def agent_record(
     package_status: str,
     db_path: Path | None = None,
     package_repair_attempts: int = 0,
+    usage_limited: bool = False,
+    usage_resume_at_utc: str | None = None,
 ) -> dict[str, Any]:
     """Build one candidate attempt with classification separate from packaging."""
 
@@ -401,8 +410,11 @@ def agent_record(
         "model": CODEX_MODEL,
         "reasoning_effort": CODEX_REASONING_EFFORT,
         "package_repair_attempts": package_repair_attempts,
+        "usage_limited": usage_limited,
         "completed_at_utc": utc_now(),
     }
+    if usage_resume_at_utc:
+        record["usage_resume_at_utc"] = usage_resume_at_utc
     if db_path is not None:
         try:
             record["db_path"] = str(db_path.relative_to(PROJECT_ROOT))
@@ -507,6 +519,30 @@ def run_agent(
         classification_response = classification_result["response"]
         classification_duration = classification_result["duration_seconds"]
         returncode = classification_result["returncode"]
+        if classification_result.get("usage_limited"):
+            classification_status = "usage_limited"
+            resume_at_utc = classification_result.get("usage_resume_at_utc")
+            error = "Codex usage limit reached; this work was paused before classification."
+            if resume_at_utc:
+                error += f" Retry after {resume_at_utc}."
+            return agent_record(
+                work,
+                assay_classification=None,
+                classification_response="",
+                collection_response="",
+                status="paused",
+                error=error,
+                returncode=returncode,
+                started=started,
+                classification_status=classification_status,
+                collection_status=collection_status,
+                classification_duration_seconds=classification_duration,
+                collection_duration_seconds=collection_duration,
+                attempt_number=attempt_number,
+                package_status="usage_limited",
+                usage_limited=True,
+                usage_resume_at_utc=resume_at_utc,
+            )
         if classification_result.get("storage_exceeded"):
             classification_status = "storage_exceeded"
             return agent_record(
@@ -516,8 +552,13 @@ def run_agent(
                 collection_response="",
                 status="failed",
                 error=(
-                    tail(classification_result["stderr"])
-                    or "Codex classification exceeded the temporary workspace limit"
+                    "Codex classification exceeded the temporary workspace limit: "
+                    + subprocess_diagnostic(
+                        classification_result["stderr"],
+                        classification_result["stdout"],
+                        classification_response,
+                        returncode,
+                    )
                 ),
                 returncode=returncode,
                 started=started,
@@ -536,8 +577,14 @@ def run_agent(
                 classification_response=classification_response,
                 collection_response="",
                 status="timeout",
-                error=tail(classification_result["stderr"])
-                or "Codex classification timed out",
+                error=(
+                    "Codex classification timed out: "
+                    + subprocess_diagnostic(
+                        classification_result["stderr"],
+                        classification_result["stdout"],
+                        classification_response,
+                    )
+                ),
                 returncode=None,
                 started=started,
                 classification_status=classification_status,
@@ -551,15 +598,18 @@ def run_agent(
         assay_classification = extract_label(classification_response)
         if classification_result["returncode"] != 0 or not assay_classification:
             classification_status = "failed"
-            error = (
-                tail(classification_result["stderr"])
-                or tail(classification_result["stdout"])
-                or "Codex completed without a recognized assay classification"
+            error = subprocess_diagnostic(
+                classification_result["stderr"],
+                classification_result["stdout"],
+                classification_response,
+                classification_result["returncode"],
             )
             return agent_record(
                 work,
                 assay_classification=assay_classification,
-                classification_response=classification_response,
+                classification_response=(
+                    classification_response if assay_classification else ""
+                ),
                 collection_response="",
                 status="failed",
                 error=error,
@@ -675,6 +725,31 @@ def run_agent(
             collection_response = collection_result["response"]
             collection_duration = round(time.monotonic() - collection_started, 2)
             returncode = collection_result["returncode"]
+            if collection_result.get("usage_limited"):
+                collection_status = "usage_limited"
+                resume_at_utc = collection_result.get("usage_resume_at_utc")
+                error = "Codex usage limit reached; this work was paused during package collection."
+                if resume_at_utc:
+                    error += f" Retry after {resume_at_utc}."
+                return agent_record(
+                    work,
+                    assay_classification=assay_classification,
+                    classification_response=classification_response,
+                    collection_response="",
+                    status="paused",
+                    error=error,
+                    returncode=returncode,
+                    started=started,
+                    classification_status=classification_status,
+                    collection_status=collection_status,
+                    classification_duration_seconds=classification_duration,
+                    collection_duration_seconds=collection_duration,
+                    attempt_number=attempt_number,
+                    package_status="usage_limited",
+                    package_repair_attempts=package_repair_attempts,
+                    usage_limited=True,
+                    usage_resume_at_utc=resume_at_utc,
+                )
             if collection_result.get("storage_exceeded"):
                 collection_status = "storage_exceeded"
                 package_status = "workspace_limit"
@@ -685,8 +760,13 @@ def run_agent(
                     collection_response=collection_response,
                     status="failed",
                     error=(
-                        tail(collection_result["stderr"])
-                        or "Codex package collection exceeded the temporary workspace limit"
+                        "Codex package collection exceeded the temporary workspace limit: "
+                        + subprocess_diagnostic(
+                            collection_result["stderr"],
+                            collection_result["stdout"],
+                            collection_response,
+                            returncode,
+                        )
                     ),
                     returncode=returncode,
                     started=started,
@@ -707,8 +787,14 @@ def run_agent(
                     classification_response=classification_response,
                     collection_response=collection_response,
                     status="timeout",
-                    error=tail(collection_result["stderr"])
-                    or "Codex package-collection timed out",
+                    error=(
+                        "Codex package-collection timed out: "
+                        + subprocess_diagnostic(
+                            collection_result["stderr"],
+                            collection_result["stdout"],
+                            collection_response,
+                        )
+                    ),
                     returncode=None,
                     started=started,
                     classification_status=classification_status,
@@ -727,10 +813,11 @@ def run_agent(
             }:
                 collection_status = "failed"
                 package_status = "collection_failed"
-                error = (
-                    tail(collection_result["stderr"])
-                    or tail(collection_result["stdout"])
-                    or "Package-collection phase did not confirm MPRA"
+                error = subprocess_diagnostic(
+                    collection_result["stderr"],
+                    collection_result["stdout"],
+                    collection_response,
+                    collection_result["returncode"],
                 )
                 if collection_label and collection_label != "MPRA":
                     error = (
@@ -741,7 +828,9 @@ def run_agent(
                     work,
                     assay_classification=assay_classification,
                     classification_response=classification_response,
-                    collection_response=collection_response,
+                    collection_response=(
+                        collection_response if collection_label else ""
+                    ),
                     status="failed",
                     error=error,
                     returncode=collection_result["returncode"],
