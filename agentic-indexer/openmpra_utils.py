@@ -50,8 +50,10 @@ NON_CODEX_HTTP_ERROR_RE = re.compile(
     flags=re.IGNORECASE,
 )
 CODEX_RATE_CONTEXT_RE = re.compile(
-    r"^\s*(?:error|fatal|api|openai|codex|provider|request|status)\b.*"
+    r"^\s*(?:(?:error|fatal):\s*)?(?:api|openai|codex|provider)\b.*"
     r"(?:429|too\s+many\s+requests|rate\s+limit|retry-after)"
+    r"|^\s*(?:(?:error|fatal):\s*)?HTTP(?:/\S+)?\s+429\b.*"
+    r"(?:openai|codex|api)\b"
     r"|^\s*(?:rate\s+limit(?:\s+reached)?|too\s+many\s+requests|"
     r"retry-after(?:\s*[:=]|\s*$))",
     flags=re.IGNORECASE,
