@@ -43,7 +43,17 @@ RATE_LIMIT_PATTERNS = (
     ),
 )
 NON_CODEX_HTTP_ERROR_RE = re.compile(
-    r"^\s*(?:curl|wget):\s*",
+    r"^\s*(?:curl|wget):\s*"
+    r"|^\s*HTTP(?:/\S+)?\s+429\b"
+    r"|(?:requests|urllib).*(?:HTTPError|\b429\b)"
+    r"|requested\s+URL\s+returned\s+error",
+    flags=re.IGNORECASE,
+)
+CODEX_RATE_CONTEXT_RE = re.compile(
+    r"^\s*(?:error|fatal|api|openai|codex|provider|request|status)\b.*"
+    r"(?:429|too\s+many\s+requests|rate\s+limit|retry-after)"
+    r"|^\s*(?:rate\s+limit(?:\s+reached)?|too\s+many\s+requests|"
+    r"retry-after(?:\s*[:=]|\s*$))",
     flags=re.IGNORECASE,
 )
 USAGE_RETRY_AT_RE = re.compile(
@@ -277,7 +287,11 @@ def rate_limit_detected(*outputs: Any) -> bool:
     """Return whether Codex reported a transient request-rate limit."""
 
     combined = _codex_diagnostic_text(*outputs)
-    return any(pattern.search(combined) for pattern in RATE_LIMIT_PATTERNS)
+    return any(
+        CODEX_RATE_CONTEXT_RE.search(line)
+        and any(pattern.search(line) for pattern in RATE_LIMIT_PATTERNS)
+        for line in combined.splitlines()
+    )
 
 
 def _codex_diagnostic_text(*outputs: Any) -> str:
