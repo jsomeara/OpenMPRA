@@ -94,4 +94,6 @@ Extract MPRA experiment metadata as a json file using the following field defini
 
 If the paper does its own quality control and you think it's reasonable just use that. If it does not perform any quality control, do your own QC of what you think is reasonable and document that in the experiment meta data. You should filter out any entries from the table.csv that did not pass QC.
 
+ensure the entire study folder is not more than 1gb. If it is, don't delete processed stuff, but you may delete raw data that you didn't use.
+
 once you're done with everything and the study package is finalized you can add a file called 'finalized' to the study directory using the touch command so that we know it's finalized
