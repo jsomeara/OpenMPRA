@@ -6,6 +6,7 @@ import sys
 from types import SimpleNamespace
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agentic-indexer"))
@@ -14,6 +15,7 @@ import openmpra_selector as selector
 from full_text import extract_html_text, retrieve_full_text, save_abstract
 from openai_classifier import CRITERIA, classify_paper, screen_abstract
 from openmpra_utils import abstract_from_inverted_index
+from run_mpra_packaging import codex_environment
 
 
 class SelectorTests(unittest.TestCase):
@@ -205,6 +207,17 @@ class ClassifierTests(unittest.TestCase):
         evidence = responses.kwargs["input"][1]["content"]
         self.assertIn("The abstract describes the assay.", evidence)
         self.assertIn("Full text confirms the assay.", evidence)
+
+
+class PackagingEnvironmentTests(unittest.TestCase):
+    def test_packaging_does_not_pass_classifier_api_key_to_codex(self) -> None:
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "classifier-secret"}):
+            environment = codex_environment(Path("/tmp/openmpra-test-workspace"))
+        self.assertNotIn("OPENAI_API_KEY", environment)
+        self.assertEqual(
+            environment["CODEX_SQLITE_HOME"],
+            "/tmp/openmpra-test-workspace/.codex-sqlite",
+        )
 
 
 if __name__ == "__main__":

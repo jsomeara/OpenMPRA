@@ -17,7 +17,7 @@ import tempfile
 import time
 from typing import Any, Iterator
 
-from openmpra_utils import load_env_file, normalize_work_id, utc_now
+from openmpra_utils import normalize_work_id, utc_now
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
@@ -518,10 +518,7 @@ def invoke_codex(
         workspace=workspace,
         final_output_path=final_path,
     )
-    codex_env = os.environ.copy()
-    # Keep Codex's SQLite runtime state within the requested workspace while
-    # leaving the agent-owned study database untouched.
-    codex_env["CODEX_SQLITE_HOME"] = str(workspace / ".codex-sqlite")
+    codex_env = codex_environment(workspace)
     started = time.monotonic()
     print(
         f"Starting {work_id} (attempt {actual_attempt}) "
@@ -573,6 +570,15 @@ def invoke_codex(
         "stderr_path": str(stderr_path.relative_to(workspace)),
         "final_output_characters": len(final_text),
     }
+
+
+def codex_environment(workspace: Path) -> dict[str, str]:
+    """Build the Codex environment without exposing the classifier API key."""
+
+    environment = os.environ.copy()
+    environment.pop("OPENAI_API_KEY", None)
+    environment["CODEX_SQLITE_HOME"] = str(workspace / ".codex-sqlite")
+    return environment
 
 
 def default_item(record: dict[str, Any]) -> dict[str, Any]:
@@ -743,15 +749,6 @@ def main() -> int:
     # study directories before launching any new agent. A finalized study is
     # never removed by this cleanup.
     workspace.mkdir(parents=True, exist_ok=True)
-    try:
-        load_env_file(REPOSITORY_ROOT / ".env")
-    except (RuntimeError, ValueError) as exc:
-        raise SystemExit(str(exc)) from exc
-    if not os.environ.get("OPENAI_API_KEY", "").strip():
-        print(
-            "Warning: OPENAI_API_KEY is not set; Codex may rely on its own login.",
-            file=sys.stderr,
-        )
 
     try:
         with single_runner_lock(lock_path):

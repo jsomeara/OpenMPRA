@@ -18,8 +18,11 @@ uv sync
 cp .env.example .env
 ```
 
-Add `OPENAI_API_KEY` to `.env`. `OPENALEX_API_KEY` is optional but recommended
-for the selector's request budget. Never commit `.env`.
+Add `OPENAI_API_KEY` to `.env`. This key is used only by the original
+OpenAI-backed filtering pass in `find_mpra.py`; the packaging runner explicitly
+removes it before launching Codex and relies on the authenticated Codex
+account. `OPENALEX_API_KEY` is optional but recommended for the selector's
+request budget. Never commit `.env`.
 
 ## Classification
 

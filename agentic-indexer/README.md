@@ -37,6 +37,9 @@ OPENALEX_API_KEY=your_openalex_key_here
 The file is ignored by Git. An exported `OPENAI_API_KEY` takes precedence over
 `.env`. Create the free OpenAlex key at
 `https://openalex.org/settings/api`; the script sends it as a bearer token.
+The API key is used by the classifier only. The separate packaging runner does
+not load `.env` and strips `OPENAI_API_KEY` from the environment passed to
+`codex exec`, which therefore uses the authenticated Codex account.
 
 ## Run
 
