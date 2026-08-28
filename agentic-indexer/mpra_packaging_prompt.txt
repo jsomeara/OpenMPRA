@@ -1,0 +1,97 @@
+The paper "{{PAPER_TITLE}}" was flagged as possibly being a MPRA study. Look up and research the paper and proceed if you agree, otherwise you don't have to do anything. If there is no open access text availiable, you may also stop and you don't have to do anything. If there is no genuine MPRA data availiable for you to package up, then you may also stop and you don't have to do anything.
+
+So if the paper is good to continue, here is your task: basically you'll be making a subfolder in `db`. Don't mess with anything outside of your subfolder in `db`. If you need scratch work space, use /tmp. The name of the sub folder is a randomly generated study id. You'll see the spec in a sec. So in this folder there will be a metadata.json file, a full_text.txt file, a raw_data folder and a processed_data folder.
+
+You are expected to download the full_text.txt file and raw_data folder and generate the metadata.json and processed_data
+
+The raw_data folder will contain any MPRA relevant supplemental data (can be pulled from github, supplemental data, geobus, etc.). No need for raw sequence read files, as that'll take up too much room. Use your common sense of what it makes sense to include here.
+
+You will then use the raw data to generate processed_data. The `processed_data` folder will have a single subfolder: "experiments". Within experiments folder there will be one or more sub folders with each sub folder corresponding to a MPRA experiment that a study performed. The name of the subfolder will be randomly generated (you will see the spec for that in a moment too). Each experiment subfolder will have two files: metadata.json and table.csv. You are expected to use your best judgement when generating table.csv. Just generate a nice clean table that a researcher would find useful for studying variant effects, enhancers etc. (basically whatever the useful data that the study is producing). Oftentimes, the table you generate will be similar to an already availiable table that the study provides, but sometimes more processing will be needed. Remember, each experiment can only have ONE table.csv. So like if a study is studying GWAS and verifying it with MPRA, you obviously shouldn't make the table.csv the GWAS hits, but you should make it the log2 fold scores and rs ids, etc. as an example.
+
+Here is the metadata.json spec for the parent STUDY
+
+```
+
+Extract MPRA study metadata as a json file using the following field definitions. If any value is not explicitly stated or cannot be determined, set it to `null`.
+
+**Field Specifications**
+
+* **`study_id`** (String): Unique study identifier formatted as `S` + single digit (`[0-9]`) + 7 random uppercase alphanumeric characters (`[0-9A-Z]`), total exactly 9 characters. Must be generated dynamically using a randomized command/script at the start of study ingestion (e.g., `"S4A9X2K7B"`, `"S0M3P8R1A"`). Reuse this exact identifier across all child experiments.
+* **`study_title`** (String or `null`): Full formal title of the publication, preprint, or dataset.
+* **`study_abstract`** (String or `null`): Complete publication abstract or summary text.
+* **`doi`** (String or `null`): Digital Object Identifier without URL prefix (e.g., `"10.1038/s41588-022-01048-5"`).
+* **`publication_date`** (String or `null`): Standard date string of release or publication (e.g., `"2024-05-12"`, `"2024-05"`, or `"2024"` depending on available precision).
+* **`authors`** (Array of Strings or `null`): Full list of authors associated with the paper (e.g., `["Jane Doe", "John Smith", "Alex R. Taylor"]`).
+* **`links`** (Array of Strings or `null`): Array of all URLs associated with the study, including open-access full-text links, publisher portals, GitHub/Zenodo code repositories, supplementary file URLs, and raw data download links (e.g., `["[https://doi.org/10.1038/](https://doi.org/10.1038/)...", "[https://github.com/lab/mpra-pipeline](https://github.com/lab/mpra-pipeline)", "[https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE12345](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE12345)"]`).
+```
+
+Here is the metadata.json spec for the child EXPERIMENT
+
+```
+
+Extract MPRA experiment metadata as a json file using the following field definitions. If any value is not explicitly stated or cannot be determined, set it to `null`.
+
+**Field Specifications**
+
+* **`study_id`** (String): The parent study identifier generated at the beginning of processing the parent study (formatted as `S` + single digit `[0-9]` + 7 random uppercase alphanumeric characters (`[0-9A-Z]`), e.g., `"S4A9X2K7B"`). Reuse this exact identifier across all child experiments belonging to the study; do not generate a new one per experiment.
+* **`experiment_id`** (String): Unique experiment identifier formatted as `E` + single digit (`[0-9]`) + 7 random uppercase alphanumeric characters (`[0-9A-Z]`), total exactly 9 characters. Must be generated dynamically using a randomized command/script for each experiment (e.g., `"E7K1T9Q4Z"`, `"E9B2X7N8M"`).
+* **`experiment_title`** (String or `null`): Brief title describing the specific condition/run.
+* **`experiment_description`** (String or `null`): 1–2 sentence summary of the tested condition and library.
+* **`target_organism`** (String or `null`): Standardized NCBI Taxonomy CURIE (`NCBITaxon:<TAXON_ID>`). Always use the numerical taxonomy ID format (e.g., `"NCBITaxon:9606"` for human, `"NCBITaxon:10090"` for mouse, `"NCBITaxon:7227"` for Drosophila).
+* **`biosample_id`** (String or `null`): Standardized CURIE identifier (`PREFIX:ACCESSION`). Apply the resolution rules below:
+* Immortalized cell lines: Cellosaurus (`CVCL:XXXX`, e.g., `"CVCL:0027"`).
+* Primary cells & in vitro differentiated/iPSC-derived cells: Terminal cell type in Cell Ontology (`CL:XXXXXXX`, e.g., `"CL:0000129"`).
+* Tissues & organs: UBERON (`UBERON:XXXXXXX`, e.g., `"UBERON:0002107"`).
+* Unresolvable terms: `"UNMAPPED:<Name>"` (e.g., `"UNMAPPED:retinal_organoid"`).
+
+
+* **`perturbation`** (String or `null`): Treatment applied (e.g., `"Basal / Untreated"`, `"10 uM Forskolin for 4h"`).
+* **`design_focus`** (String or `null`): Primary biological focus of the tested sequences:
+* `"Variant-focused"`: Library is designed primarily to test specific alleles, SNPs, indels, GWAS fine-mapping candidates, eQTLs, or saturation mutagenesis variants (contrasting alternative alleles against reference alleles).
+* `"Region-focused"`: Library is designed to screen or tile continuous genomic loci, candidate peaks, wild-type enhancers/promoters, or whole-genome sheared fragments without a specific allelic contrast focus.
+* `"Synthetic / Motif-focused"`: Library tests de novo synthetic sequences, motif spacing/grammar rules, or combinations of transcription factor binding sites.
+* `"Other"`
+
+
+* **`assay_type`** (String or `null`): Specific assay paradigm. Select from the following controlled list:
+* `"Episomal Plasmid MPRA"` (Standard plasmid-based 5' or 3' transcribed barcode reporter assay)
+* `"Integrated lentiMPRA"` (Lentivirus-mediated genomic integration MPRA)
+* `"AAV-MPRA / in vivo MPRA"` (Adeno-associated viral delivery for in vivo tissue reporter assays)
+* `"Transposon-integrated MPRA"` (piggyBac or Sleeping Beauty transposon-integrated reporter assay)
+* `"Targeted Genomic Integration MPRA"` (Landing pad / recombinase-mediated / CRISPR knock-in reporter assay)
+* `"Standard STARR-seq"` (Episomal self-transcribing active regulatory region sequencing)
+* `"Targeted / Cap-STARR-seq"` (Capture hybridization / target-enriched STARR-seq)
+* `"Whole-Genome STARR-seq (WHG-STARR-seq)"` (Unbiased sheared whole-genome STARR-seq)
+* `"ATAC-STARR-seq"` (Accessible chromatin-derived STARR-seq)
+* `"Integrated STARR-seq (iSTARR-seq / lentiSTARR)"` (Genomically integrated STARR-seq)
+* `"Single-Cell MPRA (scMPRA / sc-lentiMPRA)"` (Single-cell droplet or indexing-coupled MPRA)
+* `"Single-Cell STARR-seq (scSTARR-seq)"` (Single-cell resolved STARR-seq)
+* `"Sort-Seq / Flow-Seq MPRA"` (Fluorescence-activated cell sorting binning + NGS)
+* `"3' UTR / RNA Stability MPRA (MPRAu)"` (Assaying 3' UTR variants, miRNA targeting, or mRNA decay)
+* `"5' UTR / Translation Efficiency MPRA (MPTA)"` (Polysome-profiling or ribo-seq coupled 5' UTR reporter assay)
+* `"Massively Parallel Splicing Assay (MPSA / MaPSy)"` (Exon inclusion / splice junction reporter assay)
+* `"Promoter / Core Promoter MPRA"` (Assaying promoter architecture, initiation sites, or promoter tiling)
+* `"Silencer / Repressor MPRA"` (Assaying active transcriptional repression or silencing elements)
+* `"Deep Mutational Scanning MPRA (DMS-MPRA)"` (High-density saturation mutagenesis MPRA)
+* `"Synthetic Regulatory Grammar MPRA"` (Testing synthetic motif combinations, orientations, and spacings)
+* `"Trans-Factor Perturbation MPRA"` (MPRA coupled with transcription factor overexpression, knockdown, or co-transfection)
+* `"Other"` (Requires explanation in `assay_type_other_details`)
+
+
+* **`assay_type_other_details`** (String or `null`): Required description of construct delivery, molecular design, and readout mechanism if `assay_type` is `"Other"`; otherwise `null`.
+* **`assay_type_additional_details`** (String or `null`): Extra technical or biological context about how the assay was run. This can include non-standard readouts (e.g., measuring mRNA stability/decay rates, translation efficiency via polysome profiling, splicing PSI, chromatin opening), custom reporter configurations, unique gating schemes, or specialized molecular adaptations.
+* **`reference_genome`** (String or `null`): Reference assembly used (e.g., `"GRCh38"`, `"hg19"`, `"mm10"`, or `null` if completely synthetic).
+* **`region_of_interest`** (String or `null`): High-level, macro genomic locus or loci targeted. Do NOT list thousands of individual oligo coordinates or discrete variant positions.
+* Whole-genome unbiased assays (e.g., WHG-STARR-seq): `"*"`
+* Specific continuous loci, gene neighborhoods, or chromosomal windows: Broad comma-separated coordinates without spaces (e.g., `"chr11:5225000-5235000"` or `"chr17:1-19291921,chr19:44000000-46000000"`).
+* Scattered genome-wide variants (e.g., GWAS fine-mapping hits or eQTLs distributed across various chromosomes), synthetic/de novo designs, or when no single discrete continuous region applies: `null`
+
+
+* **`quality_control_description`** (String or `null`): Summary of experimental and computational QC filters applied (e.g., `"Filtered out barcodes with <10 DNA counts; required Pearson r > 0.85 across 3 biological replicates; removed elements with <5 active barcodes"`).
+* **`column_descriptions`** (Object/Dictionary or `null`): A dictionary mapping each column header from the generated processed CSV data table to a concise definition of its contents (e.g., `{"element_id": "Unique identifier for tested sequence", "dna_count": "Mean normalized DNA plasmid counts", "log2_ratio": "Log2 RNA/DNA activity score", "padj": "FDR-adjusted p-value vs negative controls"}`).
+* **`agent_comments`** (String or `null`): Notes on anomalies, ambiguities, parental backgrounds, or batch variations.
+```
+
+If the paper does its own quality control and you think it's reasonable just use that. If it does not perform any quality control, do your own QC of what you think is reasonable and document that in the experiment meta data. You should filter out any entries from the table.csv that did not pass QC.
+
+once you're done with everything and the study package is finalized you can add a file called 'finalized' to the study directory using the touch command so that we know it's finalized

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import time
@@ -11,8 +12,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from openmpra_config import OPENALEX_WORKS_URL, PAGE_SIZE, WITHDRAWN_TITLE_RE
+from openmpra_config import OPENALEX_PAGE_SIZE, OPENALEX_WORKS_URL, WITHDRAWN_TITLE_RE
 from openmpra_utils import (
+    abstract_from_inverted_index,
     author_names,
     normalized_doi,
     normalized_title,
@@ -29,8 +31,8 @@ PARATEXT_TITLE_RE = re.compile(
 )
 
 
-def is_non_study_paratext(raw: dict[str, Any]) -> bool:
-    """Exclude OpenAlex supplementary/editorial records, including old caches."""
+def is_withdrawn_or_retracted(raw: dict[str, Any]) -> bool:
+    """Exclude records that are not candidate research papers."""
 
     if raw.get("is_retracted") is True or raw.get("type") == "retraction":
         return True
@@ -44,10 +46,57 @@ def is_non_study_paratext(raw: dict[str, Any]) -> bool:
     )
 
 
-def is_withdrawn_or_retracted(raw: dict[str, Any]) -> bool:
-    """Backward-compatible name for the selector's non-study filter."""
+def is_non_study_paratext(raw: dict[str, Any]) -> bool:
+    """Backward-compatible name for the selector's non-paper filter."""
 
-    return is_non_study_paratext(raw)
+    return is_withdrawn_or_retracted(raw)
+
+
+def _location_key(location: dict[str, Any]) -> str:
+    """Build a stable identity for one OpenAlex location record."""
+
+    pdf_url = str(location.get("pdf_url") or "").strip()
+    landing_url = str(location.get("landing_page_url") or "").strip()
+    source = location.get("source") or {}
+    source_id = str(source.get("id") or "").strip() if isinstance(source, dict) else ""
+    if pdf_url or landing_url or source_id:
+        return "|".join((pdf_url, landing_url, source_id))
+    return json.dumps(location, sort_keys=True, ensure_ascii=False)
+
+
+def _location_score(location: dict[str, Any]) -> tuple[int, int, int]:
+    """Prefer open-access direct PDFs, then landing pages."""
+
+    return (
+        1 if location.get("pdf_url") else 0,
+        1 if location.get("is_oa") else 0,
+        1 if location.get("landing_page_url") else 0,
+    )
+
+
+def _location_records(raw: dict[str, Any]) -> list[dict[str, Any]]:
+    locations: list[dict[str, Any]] = []
+    for value in (
+        raw.get("best_oa_location"),
+        raw.get("primary_location"),
+        *(raw.get("locations") or []),
+    ):
+        if isinstance(value, dict):
+            locations.append(value)
+    return locations
+
+
+def _deduplicate_locations(locations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    unique: dict[str, dict[str, Any]] = {}
+    for location in locations:
+        unique.setdefault(_location_key(location), location)
+    return list(unique.values())
+
+
+def _abstract_from_record(raw: dict[str, Any]) -> str:
+    direct = str(raw.get("abstract") or "").strip()
+    reconstructed = abstract_from_inverted_index(raw.get("abstract_inverted_index"))
+    return reconstructed if len(reconstructed) > len(direct) else direct
 
 
 def merge_work(
@@ -55,9 +104,9 @@ def merge_work(
     raw: dict[str, Any],
     matched_by: str,
 ) -> None:
-    """Insert or merge one work, using its OpenAlex ID as the unique key."""
+    """Insert or merge one work, retaining full-text locations across versions."""
 
-    if is_non_study_paratext(raw):
+    if is_withdrawn_or_retracted(raw):
         return
 
     work_id = normalize_work_id(raw.get("openalex_id") or raw.get("id"))
@@ -66,6 +115,8 @@ def merge_work(
 
     title = raw.get("title") or raw.get("display_name") or "Untitled"
     authors = author_names(raw)
+    locations = _location_records(raw)
+    abstract = _abstract_from_record(raw)
     row = index.setdefault(
         work_id,
         {
@@ -79,6 +130,14 @@ def merge_work(
             "cited_by_count": raw.get("cited_by_count"),
             "is_retracted": raw.get("is_retracted", False),
             "is_paratext": raw.get("is_paratext", False),
+            "ids": dict(raw.get("ids") or {}),
+            "open_access": dict(raw.get("open_access") or {}),
+            "abstract": abstract,
+            "locations": _deduplicate_locations(locations),
+            "best_oa_location": (
+                max(locations, key=_location_score) if locations else None
+            ),
+            "primary_location": raw.get("primary_location"),
             "matched_by": [],
         },
     )
@@ -97,6 +156,27 @@ def merge_work(
     ):
         if row.get(field) in (None, "") and raw.get(field) not in (None, ""):
             row[field] = raw[field]
+    if len(abstract) > len(str(row.get("abstract") or "")):
+        row["abstract"] = abstract
+
+    row["locations"] = _deduplicate_locations(
+        list(row.get("locations") or []) + locations
+    )
+    current_best = row.get("best_oa_location")
+    candidates = list(row["locations"])
+    if candidates and (
+        not isinstance(current_best, dict)
+        or max(candidates, key=_location_score) is not current_best
+    ):
+        row["best_oa_location"] = max(candidates, key=_location_score)
+    if not isinstance(row.get("primary_location"), dict) and isinstance(
+        raw.get("primary_location"), dict
+    ):
+        row["primary_location"] = raw["primary_location"]
+    if isinstance(raw.get("ids"), dict):
+        row["ids"] = {**row.get("ids", {}), **raw["ids"]}
+    if isinstance(raw.get("open_access"), dict):
+        row["open_access"] = {**row.get("open_access", {}), **raw["open_access"]}
     if matched_by:
         row["matched_by"] = sorted(set(row.get("matched_by", [])) | {matched_by})
 
@@ -142,10 +222,40 @@ def canonical_publication_rank(
     )
 
 
+def _merge_version_fields(
+    canonical: dict[str, Any], versions: list[dict[str, Any]]
+) -> None:
+    """Carry useful abstract and access metadata from every merged version."""
+
+    locations: list[dict[str, Any]] = []
+    for version in versions:
+        locations.extend(version.get("locations") or [])
+        abstract = str(version.get("abstract") or "")
+        if len(abstract) > len(str(canonical.get("abstract") or "")):
+            canonical["abstract"] = abstract
+        if isinstance(version.get("ids"), dict):
+            canonical["ids"] = {**canonical.get("ids", {}), **version["ids"]}
+        if isinstance(version.get("open_access"), dict):
+            canonical["open_access"] = {
+                **canonical.get("open_access", {}),
+                **version["open_access"],
+            }
+        if not isinstance(canonical.get("primary_location"), dict) and isinstance(
+            version.get("primary_location"), dict
+        ):
+            canonical["primary_location"] = version["primary_location"]
+
+    canonical["locations"] = _deduplicate_locations(locations)
+    if canonical["locations"]:
+        canonical["best_oa_location"] = max(
+            canonical["locations"], key=_location_score
+        )
+
+
 def deduplicate_publications(works: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Collapse DOI duplicates and matching preprint/journal versions."""
 
-    works = [work for work in works if not is_non_study_paratext(work)]
+    works = [work for work in works if not is_withdrawn_or_retracted(work)]
     if not works:
         return []
 
@@ -184,15 +294,15 @@ def deduplicate_publications(works: list[dict[str, Any]]) -> list[dict[str, Any]
 
     deduplicated: list[dict[str, Any]] = []
     for indices in groups.values():
-        canonical = dict(
-            max((works[index] for index in indices), key=canonical_publication_rank)
-        )
-        all_ids = sorted({works[index]["openalex_id"] for index in indices})
+        versions = [works[index] for index in indices]
+        canonical = dict(max(versions, key=canonical_publication_rank))
+        _merge_version_fields(canonical, versions)
+        all_ids = sorted({work["openalex_id"] for work in versions})
         all_matched_by = sorted(
             {
                 anchor
-                for index in indices
-                for anchor in works[index].get("matched_by", [])
+                for work in versions
+                for anchor in work.get("matched_by", [])
             }
         )
         canonical["matched_by"] = all_matched_by
@@ -206,48 +316,76 @@ def deduplicate_publications(works: list[dict[str, Any]]) -> list[dict[str, Any]
     )
 
 
-def openalex_page(anchor: str, cursor: str) -> dict[str, Any]:
-    params = {
-        "filter": f"cites:{anchor}",
-        "per-page": PAGE_SIZE,
-        "cursor": cursor,
-        "select": (
-            "id,display_name,authorships,publication_year,publication_date,"
-            "type,doi,cited_by_count,is_retracted,is_paratext"
-        ),
+def _request_json(url: str) -> dict[str, Any]:
+    """Fetch one OpenAlex page with bounded retries for transient failures."""
+
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "OpenMPRA/find_mpra.py",
     }
-    request = Request(
-        f"{OPENALEX_WORKS_URL}?{urlencode(params)}",
-        headers={"User-Agent": "OpenMPRA/find_mpra.py"},
-    )
+    api_key = os.environ.get("OPENALEX_API_KEY", "").strip()
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    request = Request(url, headers=headers)
+    last_error: Exception | None = None
     for attempt in range(5):
         try:
             with urlopen(request, timeout=90) as response:
                 return json.load(response)
         except HTTPError as exc:
-            retryable = exc.code in {429, 500, 502, 503, 504}
-            if not retryable or attempt == 4:
+            last_error = exc
+            if exc.code not in {429, 500, 502, 503, 504}:
                 raise
+            if exc.code == 429:
+                detail = ""
+                try:
+                    payload = json.loads(exc.read(4096).decode("utf-8", "replace"))
+                    if isinstance(payload, dict):
+                        detail = str(payload.get("message") or "")
+                        remaining = payload.get("dailyRemainingUsd")
+                        if remaining is None:
+                            remaining = payload.get("daily_remaining_usd")
+                        rate_limit = payload.get("rate_limit")
+                        if remaining is None and isinstance(rate_limit, dict):
+                            remaining = rate_limit.get("daily_remaining_usd")
+                        if remaining is not None and float(remaining) <= 0:
+                            raise RuntimeError(
+                                "OpenAlex daily budget is exhausted"
+                                + (f": {detail}" if detail else "")
+                            ) from exc
+                except RuntimeError:
+                    raise
+                except (OSError, UnicodeError, ValueError, TypeError):
+                    pass
             retry_after = exc.headers.get("Retry-After")
             try:
-                delay = max(1.0, min(300.0, float(retry_after)))
-            except (TypeError, ValueError):
-                delay = min(300.0, 2.0 ** (attempt + 1))
-            print(
-                f"OpenAlex returned HTTP {exc.code}; retrying in {delay:.0f}s.",
-                file=sys.stderr,
-            )
-            time.sleep(delay)
-        except (TimeoutError, URLError):
-            if attempt == 4:
-                raise
-            delay = min(300.0, 2.0 ** (attempt + 1))
-            print(
-                f"OpenAlex request failed; retrying in {delay:.0f}s.",
-                file=sys.stderr,
-            )
-            time.sleep(delay)
-    raise RuntimeError("OpenAlex request retry loop exited unexpectedly")
+                delay = float(retry_after) if retry_after else 2**attempt
+            except ValueError:
+                delay = 2**attempt
+            time.sleep(min(30.0, max(0.5, delay)))
+        except URLError as exc:
+            last_error = exc
+            time.sleep(min(30.0, 2**attempt))
+    raise RuntimeError(f"OpenAlex request failed after retries: {url}") from last_error
+
+
+def openalex_page(anchor: str, cursor: str) -> dict[str, Any]:
+    """Retrieve one cursor page for the citation selector."""
+
+    params = {
+        "filter": f"cites:{anchor}",
+        "per_page": OPENALEX_PAGE_SIZE,
+        "cursor": cursor,
+        "select": (
+            "id,display_name,authorships,publication_year,publication_date,type,"
+            "doi,cited_by_count,is_retracted,is_paratext,ids,open_access,"
+            "abstract_inverted_index,locations,best_oa_location,primary_location"
+        ),
+    }
+    mailto = os.environ.get("OPENALEX_MAILTO", "").strip()
+    if mailto:
+        params["mailto"] = mailto
+    return _request_json(f"{OPENALEX_WORKS_URL}?{urlencode(params)}")
 
 
 def selected_works(
@@ -268,7 +406,8 @@ def selected_works(
             page = openalex_page(anchor, cursor)
             results = page.get("results", [])
             for raw in results:
-                merge_work(index, raw, anchor)
+                if isinstance(raw, dict):
+                    merge_work(index, raw, anchor)
             if not results:
                 break
             cursor = (page.get("meta") or {}).get("next_cursor") or ""
@@ -287,7 +426,7 @@ def selected_works(
 
 
 def print_works(works: list[dict[str, Any]], output_format: str) -> None:
-    """Print the deduplicated selected works to stdout."""
+    """Print selected works for selector-only runs."""
 
     if output_format == "json":
         json.dump(works, sys.stdout, ensure_ascii=False, indent=2)
