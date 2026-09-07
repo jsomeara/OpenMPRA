@@ -12,6 +12,7 @@ Build a practical public research interface in Nuxt 4, Vue 3, TypeScript, and Ta
 - `server/plugins/catalog-refresh.ts`: background refresh; never overlap runs in one process.
 - `server/utils/`: catalog lookup, private upstream access, CSV streaming and filtering.
 - `shared/`: metadata types and pure catalog filtering helpers.
+- `ops/`: user-systemd deployment, isolated release builds, health probes, and automatic rollback. Keep the launcher bound to loopback and persistent catalogs outside release directories. Run `python3 -m unittest discover -s ops/tests` when changing deployment behavior.
 - `data/catalog.json`: generated runtime snapshot, ignored by Git. Never put raw data in `public/`.
 
 The browser must never fetch the database origin. Keep `NUXT_DATABASE_URL` and the catalog path private in server runtime config. All file access must resolve exact studies, experiments, and file manifests before fetching. Reject traversal, redirects, arbitrary URLs, and unlisted paths. Stream large files and raw ZIPs; do not load whole tables into memory. Cancel upstream reads on client disconnect. Keep scan/download concurrency and time limits bounded. Study full text is internal and must never have a public download endpoint.
