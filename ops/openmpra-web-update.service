@@ -1,0 +1,13 @@
+[Unit]
+Description=Build and deploy new OpenMPRA main commits
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/openmpra/OpenMPRA
+ExecStart=/usr/bin/python3 %h/openmpra/OpenMPRA/current/ops/update.py --root %h/openmpra/OpenMPRA
+TimeoutStartSec=30min
+UMask=0077
+NoNewPrivileges=true
+Environment=PYTHONUNBUFFERED=1

@@ -1,0 +1,11 @@
+[Unit]
+Description=Check GitHub main for OpenMPRA updates every two minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=2min
+RandomizedDelaySec=15
+Unit=openmpra-web-update.service
+
+[Install]
+WantedBy=timers.target

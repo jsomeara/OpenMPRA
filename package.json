@@ -1,0 +1,38 @@
+{
+  "name": "openmpra",
+  "private": true,
+  "license": "MIT",
+  "author": "John S. O'Meara",
+  "repository": { "type": "git", "url": "https://github.com/jsomeara/OpenMPRA.git" },
+  "homepage": "https://mpra.johnomeara.com",
+  "bugs": { "url": "https://github.com/jsomeara/OpenMPRA/issues" },
+  "engines": { "node": ">=22.12.0" },
+  "type": "module",
+  "scripts": {
+    "dev": "nuxt dev --host 0.0.0.0",
+    "build": "nuxt build",
+    "start": "node .output/server/index.mjs",
+    "postinstall": "nuxt prepare",
+    "typecheck": "nuxt typecheck",
+    "sync": "node scripts/sync-catalog.mjs",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "test:smoke": "node tests/http.smoke.mjs"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "^4.2.1",
+    "archiver": "^7.0.1",
+    "csv-parse": "^6.1.0",
+    "lucide-vue-next": "^0.577.0",
+    "nuxt": "^4.4.2",
+    "tailwindcss": "^4.2.1",
+    "vue": "^3.5.30",
+    "vue-router": "^5.3.1"
+  },
+  "devDependencies": {
+    "@types/archiver": "^6.0.3",
+    "@types/node": "^24.0.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "vue-tsc": "^3.2.5"
+  }
+}

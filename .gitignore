@@ -1,15 +1,9 @@
-.venv/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-
-# Secrets and runtime output.
+node_modules/
+.nuxt/
+.output/
 .env
-agentic-indexer/classifications.jsonl
-agentic-indexer/candidates.json
-agentic-indexer/full_text_cache/
-agentic-indexer/.*.tmp
-agentic-workspace/
-
-# Local editor and OS files.
-.DS_Store
+data/
+*.log
+__pycache__/
+.env.*
+!.env.example

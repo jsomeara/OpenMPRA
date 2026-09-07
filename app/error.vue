@@ -1,0 +1,2 @@
+<script setup lang="ts">defineProps<{ error: { statusCode?: number; statusMessage?: string } }>()</script>
+<template><main class="shell page"><div class="empty mt-16"><p class="eyebrow justify-center">OpenMPRA · {{ error.statusCode || 500 }}</p><h1 class="!text-3xl">{{ error.statusCode === 404 ? 'Page not found.' : 'We couldn’t load this page.' }}</h1><p>The page or record may have changed, or the service may be temporarily unavailable.</p><button class="btn btn-primary" @click="clearError({ redirect: '/' })">Browse the database</button></div></main></template>

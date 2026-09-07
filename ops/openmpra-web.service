@@ -1,0 +1,19 @@
+[Unit]
+Description=OpenMPRA website and API (localhost only)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/openmpra/OpenMPRA
+ExecStart=/usr/bin/python3 %h/openmpra/OpenMPRA/current/ops/serve.py --root %h/openmpra/OpenMPRA
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=true
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
