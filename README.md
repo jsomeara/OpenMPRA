@@ -2,6 +2,26 @@
 
 A continuously updated MPRA database built with Nuxt 4, Vue 3, and Tailwind CSS 4. Browse and search studies, inspect processed experiment tables, download retained raw inputs individually or as a ZIP, and access the public read-only API. Canonical site: https://mpra.johnomeara.com.
 
+## Get data or generate your own database
+
+For most research uses, start with the [public API documentation](https://mpra.johnomeara.com/api-docs). You can retrieve study/experiment metadata, processed CSVs, and retained raw files without running the discovery and packaging pipeline or scraping the website's HTML:
+
+```bash
+curl 'https://mpra.johnomeara.com/api/v1/studies?page=1&limit=100'
+```
+
+Follow the response's `pagination.has_more` and increment `page` to enumerate studies. Use the documented per-study endpoints for raw files/ZIPs and per-experiment endpoints for complete processed tables. Limit concurrency and back off on 429 responses. The live collection can change between pages; retain study identifiers and deduplicate results. Source licenses still apply. The public API deliberately excludes internal full text and pipeline state, so it is not a complete backup or a seed for reproducing the private pipeline.
+
+To generate and host your own database, use these companion repositories:
+
+| Repository | Role |
+| --- | --- |
+| [openmpra-scraper](https://github.com/jsomeara/openmpra-scraper) | Discovers candidate papers, classifies them, runs isolated AI-assisted study packaging, verifies packages, and uploads them. Requires model access and incurs inference costs. |
+| [openmpra-http](https://github.com/jsomeara/openmpra-http) | Hosts a private filesystem copy, accepting authenticated study uploads and serving files to this app. Keep it off the public internet: it includes internal full text. |
+| [OpenMPRA](https://github.com/jsomeara/OpenMPRA) (this repository) | Public Nuxt website and read-only API, with a periodically refreshed index of the private HTTP source. |
+
+Set up the private HTTP host, configure and run the scraper against it, then point this app's `NUXT_DATABASE_URL` at that host. The companion READMEs cover prerequisites, credentials, paths, and scheduling. No repository includes the production database, private run history, or credentials. Fresh generation may process a large backlog and is not guaranteed to reproduce the hosted collection exactly.
+
 ## Run locally
 
 Requires Node.js 22.12+ (24 recommended) and network access from the app server to the database described in [DATABASE.md](DATABASE.md). The database and research data are not included in this repository.
