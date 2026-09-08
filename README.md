@@ -66,7 +66,7 @@ Reverse proxies should allow streaming responses and adequate download timeouts.
 - Study abstracts, full author citations, external resources, raw-file search and downloads, and all-raw-files ZIPs. Study full text remains internal.
 - Experiment metadata, QC notes, processed CSV downloads, hover/focus column tooltips, full column dictionary, column visibility, and full-cell inspection.
 - Streaming table pagination and text/exact/numeric filtering; public API for programmatic access.
-- Header citation dialog with an explicitly marked placeholder in `shared/site.ts`.
+- Database citation dialog with plain text, BibTeX, RIS, and CSL-JSON formats and an editable access date. Citation metadata is maintained in `shared/citations.ts`; no paper, DOI, or publication date is implied.
 - No invented harmonization: original experiment schemas and missing metadata are retained.
 
 Processed CSV downloads and raw ZIP entries preserve exact source bytes, without spreadsheet escaping or harmonization. Source licenses apply; the app does not assign a blanket data license. Processed tables vary in schema, units, and measurements; consult each experiment's column definitions and QC notes.

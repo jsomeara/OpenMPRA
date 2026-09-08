@@ -30,6 +30,9 @@ for (const path of ['/', '/?q=keratinocyte', '/api-docs', '/about', `/studies/${
   assert.ok(html.includes(`rel="canonical" href="${canonical}${path.split('?')[0]}"`))
   assert.ok(html.includes('https://github.com/jsomeara/OpenMPRA/'))
   assert.ok(html.includes('Citation'))
+  assert.ok(html.includes('BibTeX') && html.includes('CSL-JSON') && html.includes('RIS'))
+  assert.ok(html.includes('Access date'))
+  assert.ok(!html.includes('Placeholder citation'))
   if (path.includes('?')) assert.ok(html.includes('noindex, follow'))
   if (path.startsWith('/studies/')) {
     const title = path.includes('/experiments/') ? detail.experiment.experiment_title : study.study_title
