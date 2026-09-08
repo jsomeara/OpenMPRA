@@ -27,6 +27,7 @@ for (const path of ['/', '/?q=keratinocyte', '/api-docs', '/about', `/studies/${
   assert.ok(!html.includes('192.168.4.101'), 'private origin must not appear in HTML')
   assert.ok(!/Browse the atlas|Small sequences|From publication to possibility|Catalog updated|Add to export|Download original/.test(html))
   assert.ok(html.includes('name="description"'))
+  assert.ok(html.includes('nuxt-loading-indicator'))
   assert.ok(html.includes(`rel="canonical" href="${canonical}${path.split('?')[0]}"`))
   assert.ok(html.includes('https://github.com/jsomeara/OpenMPRA/'))
   assert.ok(html.includes('Citation'))

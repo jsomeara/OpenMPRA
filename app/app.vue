@@ -18,6 +18,7 @@ watch(() => route.path, () => { menu.value = false })
 </script>
 <template>
   <div>
+    <NuxtLoadingIndicator color="#267967" :height="3" :throttle="100" />
     <a class="skip-link" href="#main">Skip to content</a>
     <header :class="['site-header', { 'is-compact': compactHeader }]">
       <div class="shell header-inner">
